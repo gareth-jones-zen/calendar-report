@@ -39,9 +39,17 @@ directory with **Place.Read.All** (`rooms_scope`), which needs an admin's consen
 and without it the rooms come from the settings (`[[slots.rooms]]`); `[slots] room_list = "listed"` offers only the
 settings' rooms even with it. **Teams status** (`free`, 0.12.0) needs
 **Presence.Read.All** (`[free] presence_scope`), asked for silently only; organisations that restrict user consent need
-an admin to approve it (`sign-in --presence` raises the request). Without it `free` still answers, and says the status
-is waiting on IT. **Automatic replies** (`free`) are read through MailTips with **Mail.Read** (`[free]
+an admin to approve it (`sign-in --presence` raises the request). Without it `free` still answers, and says which kind
+of problem it is and the fix. **Automatic replies** (`free`) are read through MailTips with **Mail.Read** (`[free]
 auto_reply_scope`), also silently.
+
+**A missing permission says which kind it is**, everywhere it falls back (rooms, Teams status, automatic replies, and
+the log): **not consented** (run the `sign-in` command named, and accept the prompt), **needs an admin's approval**
+(the permission is admin-only, or users here can't consent to it: the line names the permission and the app, and
+`sign-in --presence` prints the request for IT word for word), **the sign-in has expired** (run `sign-in`), or
+**refused by Graph** with the permission held (Graph's status, error code and message). Which permissions need an admin
+is read from the directory with the sign-in's own token, kept a week beside the token cache. **`sign-in`** ends with
+a line for each optional permission: granted, or what's missing and the fix.
 
 **It only reads**: nothing is ever written to a calendar. Every call, the free/busy `getSchedule` POSTs included, is
 retried on a 429, a 5xx or a dropped connection.
@@ -357,7 +365,8 @@ in-person` or `either`; a remote day gets no room, and an online meeting looks f
     what the settings give wins. A directory room that isn't listed is never offered. It needs at least one
     `[[slots.rooms]]`.
   - **When the directory's rooms can't be read, `[[slots.rooms]]` alone is used** (in either mode), and the run says
-    why: "Room sizes from settings (Place.Read.All not granted)" when the permission can't be had silently, or
+    why: "Room sizes from settings (Place.Read.All needs an admin's approval)", "(Place.Read.All not consented)" or
+    "(the sign-in has expired)" when the permission can't be had silently (`rooms` adds the fix), or
     "Room sizes from settings (Graph refused /places with 403 ErrorAccessDenied: ...)" when Graph turns the request
     down (its status, error code and the start of its message).
 - **Which room:** one that seats everyone asked (you, the essential and the optional; **a room with no capacity
@@ -551,7 +560,7 @@ organisation restricts consent, the browser shows "Approval required" with a req
 
 | Failure | What you see |
 |---|---|
-| Presence.Read.All not granted | `Teams:    status waiting on IT (Presence.Read.All not granted yet)`; the rest as usual |
+| Presence.Read.All not granted | `Teams:    status not shown: Presence.Read.All needs an admin's approval (...): ask IT to approve ...` (or "not consented: run `calendar-report sign-in --presence` ..."); the rest as usual |
 | Presence refused for them (external, guest, unlicensed) | `Teams:    status not available for them` |
 | Status read failed otherwise | `Teams:    status couldn't be read (the reason)` |
 | Their calendar can't be read at all | "Can't see their calendar (neither in full nor as free/busy)"; status, auto-reply and contact still shown |

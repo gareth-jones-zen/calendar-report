@@ -14,13 +14,16 @@ public sealed class CliHost
     public Func<string, string?> Env { get; init; } = Config.Environment;
 
     /// <summary>Where schedules come from, for these settings.</summary>
-    public Func<Config, ISource> Source { get; init; } = config => new GraphSource(Cli.GraphFor(config), config);
+    public Func<Config, ISource> Source { get; init; } = config => new GraphSource(Cli.GraphFor(config), config) { Log = Logger.Create(config.LogFile) };
 
     /// <summary>Sign in, interactively.</summary>
     public Action<Config> SignIn { get; init; } = Cli.SignIn;
 
     /// <summary>Ask for the Teams status permission ([free] presence_scope) on its own, interactively (0.12.0).</summary>
     public Action<Config> SignInPresence { get; init; } = Cli.SignInPresence;
+
+    /// <summary>After a sign-in, a line for each optional permission: held, or what's missing and the fix (0.13.1).</summary>
+    public Func<Config, IReadOnlyList<string>> OptionalPermissions { get; init; } = Cli.OptionalPermissions;
 
     /// <summary>The run log for these settings: `free` writes one line per run (how many people, how it ended).</summary>
     public Func<Config, Action<string>> Log { get; init; } = config => Logger.Create(config.LogFile);
@@ -142,6 +145,26 @@ public static class Cli
     public static void SignInPresence(Config config) =>
         GraphFor(config).TokenAsync([config.Free.PresenceScope], true).GetAwaiter().GetResult();
 
+    /// <summary>The optional permissions, each held or not (0.13.1): the rooms, Teams status and automatic replies,
+    /// from the sign-in's own token (never a browser), with the kind of problem and its fix where one's missing.</summary>
+    public static IReadOnlyList<string> OptionalPermissions(Config config)
+    {
+        var graph = GraphFor(config);
+        var source = new GraphSource(graph, config);
+        var lines = new List<string>();
+        foreach (var (scope, context) in new[]
+                 {
+                     (config.RoomsScope, source.RoomsContext),
+                     (config.Free.PresenceScope, source.PresenceContext),
+                     (config.Free.AutoReplyScope, source.AutoReplyContext),
+                 })
+        {
+            var why = graph.ExplainMissing([scope], context);
+            lines.Add($"  {scope} ({context.Feature}): {(why is null ? "granted" : why.Message)}");
+        }
+        return lines;
+    }
+
     public static int Run(IReadOnlyList<string> argv, CliHost? host = null)
     {
         host ??= new CliHost();
@@ -177,7 +200,12 @@ public static class Cli
                     }
                     catch (SignInNeededException error)
                     {
-                        host.Err.WriteLine(error.Message);
+                        // Which kind (0.13.1): not consented, needs an admin (with the request for IT), or the sign-in itself.
+                        var context = new GraphSource(GraphFor(config), config).PresenceContext;
+                        var why = PermissionProblems.Classify(error, [config.Free.PresenceScope], context);
+                        host.Err.WriteLine(why?.Message ?? error.Message);
+                        if (why?.ItRequest is { } request)
+                            host.Err.WriteLine($"For IT: {request}");
                         host.Err.WriteLine($"{config.Free.PresenceScope} wasn't granted. If the browser said \"Approval required\", the request "
                                            + "it sent goes to your IT admins; `free` shows Teams status by itself once they approve it.");
                         return 2;
@@ -186,7 +214,9 @@ public static class Cli
                     return 0;
                 case "sign-in":
                     host.SignIn(config);
-                    host.Out.WriteLine("Signed in.");
+                    host.Out.WriteLine("Signed in. The optional permissions:");
+                    foreach (var line in host.OptionalPermissions(config))
+                        host.Out.WriteLine(line);
                     return 0;
                 case "groups":
                     if (config.Groups.Count == 0)
@@ -316,6 +346,8 @@ public static class Cli
             _ => $"{count} from the settings ({listing.NotRead})",
         });
         b.Append(rooms.Count == 0 ? ".\n" : ", in the order slots tries them:\n");
+        if (listing.From == "settings" && listing.NotReadFix is { } fix)
+            b.Append("To read the directory's: ").Append(fix).Append(".\n");
         string From(Room r, string what) => listing.FilledFrom(r, what) is { } origin ? $" ({origin})" : "";
         foreach (var r in Slots.RankRooms(rooms, config.Slots))
             b.Append("  ").Append(r.Name).Append(" <").Append(r.Address).Append(">  seats ")

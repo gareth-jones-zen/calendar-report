@@ -222,17 +222,57 @@ public sealed class RoomListTests : IDisposable
 
     private Config Plain() => Settings("");
 
+    /// <summary>A sign-in whose every silent request is refused as Microsoft refuses an unconsented scope; rules, when
+    /// given, say which permissions need an admin.</summary>
+    private GraphSource Refusing(FakeHttp http, ConsentRules? rules = null, SignInNeededException? error = null, List<string>? log = null) =>
+        new(new GraphClient(new GraphClientOptions { Log = _ => { }, ConsentRules = rules }, http,
+            token: (_, _) => Task.FromException<string>(error ?? new SignInNeededException("not consented",
+                PermissionProblems.NotConsented([], "AADSTS65001", new PermissionContext("x"), mayNeedAdmin: true))),
+            delay: (_, _) => Task.CompletedTask), Plain()) { Log = log is null ? null : log.Add };
+
     [Fact]
     public void A_permission_not_granted_is_said_so_and_graph_isnt_asked()
     {
         var http = new FakeHttp();
-        var graph = new GraphSource(new GraphClient(new GraphClientOptions { Log = _ => { } }, http,
-            token: (_, _) => Task.FromException<string>(new SignInNeededException("consent needed")),
-            delay: (_, _) => Task.CompletedTask), Plain());
-        var read = graph.Rooms();
+        var log = new List<string>();
+        var read = Refusing(http, log: log).Rooms();
         Assert.Null(read.Rooms);
-        Assert.Equal("Place.Read.All not granted", read.Why);
+        Assert.Equal("Place.Read.All not consented (it may need an admin)", read.Why);
+        Assert.StartsWith("run `calendar-report sign-in` at a console and accept the prompt; if Microsoft says \"Approval required\", ask IT", read.Fix);
         Assert.Empty(http.Seen);
+        Assert.StartsWith("slots and rooms: the directory's meeting rooms: Place.Read.All not consented (it may need an admin) (AADSTS65001)",
+            Assert.Single(log));
+    }
+
+    [Fact]
+    public void An_admin_only_permission_says_so_with_the_request_for_it()
+    {
+        var rules = new ConsentRules { Types = new Dictionary<string, string> { ["Place.Read.All"] = "Admin" } };
+        var read = Refusing(new FakeHttp(), rules).Rooms();
+        Assert.Equal("Place.Read.All needs an admin's approval", read.Why);
+        Assert.Equal($"ask IT to approve Place.Read.All (delegated, Microsoft Graph) for Microsoft Graph Command Line Tools, app id {M365Graph.Graph.CliClientId}",
+            read.Fix);
+    }
+
+    [Fact]
+    public void An_expired_sign_in_is_not_a_missing_permission()
+    {
+        var read = Refusing(new FakeHttp(), error: new SignInNeededException("The sign-in has expired.",
+            PermissionProblems.FromMsal("invalid_grant", "BasicAction", "AADSTS700082: expired", [], new PermissionContext("x")))).Rooms();
+        Assert.Equal("the sign-in has expired", read.Why);
+        Assert.Equal("run `calendar-report sign-in` at a console", read.Fix);
+    }
+
+    [Fact]
+    public void The_rooms_command_says_how_to_read_the_directorys()
+    {
+        const string rooms = "[[slots.rooms]]\nname = \"Room 3.A\"\naddress = \"room3.a@example.com\"\ncapacity = 4\nfloor = \"3\"\n";
+        source.DirectoryRooms = null;
+        source.DirectoryRoomsWhy = "Place.Read.All needs an admin's approval";
+        source.DirectoryRoomsFix = "ask IT to approve Place.Read.All";
+        var (_, output, _) = Run(Hourly + rooms, "rooms");
+        Assert.Contains("1 room from the settings (Place.Read.All needs an admin's approval), in the order slots tries them:\n"
+                        + "To read the directory's: ask IT to approve Place.Read.All.\n", output, StringComparison.Ordinal);
     }
 
     [Fact]

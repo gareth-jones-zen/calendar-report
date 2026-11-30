@@ -238,7 +238,7 @@ public sealed class FreeTests : IDisposable
     }
 
     [Fact]
-    public void Presence_not_granted_says_waiting_on_it_and_the_auto_reply_comes_from_mail_tips()
+    public void Presence_not_granted_says_why_and_the_auto_reply_comes_from_mail_tips()
     {
         source.AutoReplies[Ann] = "I'm at a conference until Thursday.";
         var report = Build(OneOFive);
@@ -246,7 +246,7 @@ public sealed class FreeTests : IDisposable
         Assert.Equal("not-granted", ann.Presence!.State);
         Assert.Equal("I'm at a conference until Thursday.", ann.AutoReply);
         var table = Free.Table(report);
-        Assert.Contains("Teams:    status waiting on IT", table, StringComparison.Ordinal);
+        Assert.Contains("Teams:    status not shown: Presence.Read.All not granted yet", table, StringComparison.Ordinal);
         Assert.Contains("Auto-reply: on: \"I'm at a conference until Thursday.\"", table, StringComparison.Ordinal);
         Assert.Contains("13:30-14:00   30 min", table, StringComparison.Ordinal);
     }
@@ -454,5 +454,67 @@ public sealed class FreeTests : IDisposable
         Assert.Equal(2, code);
         Assert.Empty(asked);   // the usual sign-in isn't touched
         Assert.Contains("Approval required", errors.ToString(), StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Sign_in_for_presence_refused_by_an_admin_gives_the_request_for_it()
+    {
+        var path = Path.Combine(dir, "config.toml");
+        File.WriteAllText(path, "time_zone = \"GMT Standard Time\"\n");
+        var errors = new StringWriter { NewLine = "\n" };
+        var code = Cli.Run(["--config", path, "sign-in", "--presence"], new CliHost
+        {
+            Out = new StringWriter(), Err = errors, Env = _ => null,
+            SignInPresence = c => throw new M365Graph.SignInNeededException("Sign-in failed: AADSTS90094: admin approval required"),
+        });
+        Assert.Equal(2, code);
+        var text = errors.ToString();
+        Assert.StartsWith("Presence.Read.All needs an admin's approval (AADSTS90094): ask IT to approve Presence.Read.All", text, StringComparison.Ordinal);
+        Assert.Contains("For IT: Please grant admin consent for the delegated Microsoft Graph permission Presence.Read.All", text, StringComparison.Ordinal);
+        Assert.Contains("It's for calendar-report (free: Teams status)", text, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public void Sign_in_lists_the_optional_permissions()
+    {
+        var path = Path.Combine(dir, "config.toml");
+        File.WriteAllText(path, "time_zone = \"GMT Standard Time\"\n");
+        var output = new StringWriter { NewLine = "\n" };
+        var code = Cli.Run(["--config", path, "sign-in"], new CliHost
+        {
+            Out = output, Err = new StringWriter(), Env = _ => null,
+            SignIn = _ => { },
+            OptionalPermissions = _ => ["  Place.Read.All (slots and rooms: the directory's meeting rooms): granted"],
+        });
+        Assert.Equal(0, code);
+        Assert.Equal("Signed in. The optional permissions:\n  Place.Read.All (slots and rooms: the directory's meeting rooms): granted\n", output.ToString());
+    }
+
+    [Fact]
+    public void Presence_not_consented_says_which_command_asks_for_it()
+    {
+        var config = CalendarReport.Config.Load(WriteConfig(), _ => null);
+        var graph = new GraphSource(new M365Graph.GraphClient(new M365Graph.GraphClientOptions
+            {
+                Log = _ => { },
+                ConsentRules = new M365Graph.ConsentRules
+                {
+                    Types = new Dictionary<string, string> { ["Presence.Read.All"] = "User" },
+                    UserConsentPolicies = ["ManagePermissionGrantsForSelf.microsoft-user-default-legacy"],
+                },
+            }, new FakeHttp(),
+            token: (_, _) => Task.FromException<string>(new M365Graph.SignInNeededException("x",
+                M365Graph.PermissionProblems.NotConsented([], "AADSTS65001", new M365Graph.PermissionContext("x"), true))),
+            delay: (_, _) => Task.CompletedTask), config);
+        var read = graph.Presence(new Person(Ann, "Ann"), "id");
+        Assert.Equal("not-granted", read.State);
+        Assert.Equal("Presence.Read.All not consented (AADSTS65001): run `calendar-report sign-in --presence` at a console and accept the prompt", read.Why);
+    }
+
+    private string WriteConfig()
+    {
+        var path = Path.Combine(dir, "plain.toml");
+        File.WriteAllText(path, "time_zone = \"GMT Standard Time\"\n");
+        return path;
     }
 }

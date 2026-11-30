@@ -1,4 +1,5 @@
 using System.Globalization;
+using System.Net;
 using System.Text.Json.Nodes;
 using M365Graph;
 
@@ -96,10 +97,10 @@ public interface ISource
 /// fitting), its floor (as the directory or the settings give it) and building.</summary>
 public sealed record Room(string Name, string Address, int? Capacity, string? Floor, string? Building = null, bool LowPriority = false);
 
-/// <summary>What reading the directory's rooms gave: the rooms, or null and why not (0.13.0): "&lt;scope&gt; not
-/// granted" when the permission can't be had silently, or "Graph refused /places with &lt;status&gt; ..." when Graph
-/// answers 401 or 403.</summary>
-public sealed record RoomsRead(IReadOnlyList<Room>? Rooms, string? Why = null);
+/// <summary>What reading the directory's rooms gave: the rooms, or null, why not and the fix (0.13.1): the
+/// permission not consented or needing an admin, the sign-in expired, or "Graph refused /places with &lt;status&gt;
+/// ..." when Graph answers 401 or 403 with the permission held.</summary>
+public sealed record RoomsRead(IReadOnlyList<Room>? Rooms, string? Why = null, string? Fix = null);
 
 /// <summary>Microsoft Graph. Reading someone else's calendar needs Calendars.Read.Shared and their calendar shared
 /// with you (as in Outlook). Times come back in the report's time zone (Prefer: outlook.timezone).
@@ -207,56 +208,22 @@ public sealed class GraphSource(GraphClient graph, Config config) : ISource
 
     public RoomsRead Rooms()
     {
+        IReadOnlyList<string> scopes = [config.RoomsScope];
         try
         {
             // Never a browser: a permission not yet granted is a fallback to the settings, not a sign-in.
-            graph.TokenAsync([config.RoomsScope], interactive: false).GetAwaiter().GetResult();
-        }
-        catch (SignInNeededException)
-        {
-            return new RoomsRead(null, $"{config.RoomsScope} not granted");
-        }
-        try
-        {
-            return new RoomsRead(graph.PagesAsync("/places/microsoft.graph.room?$top=100", [config.RoomsScope], Headers).ToBlockingEnumerable()
+            graph.TokenAsync(scopes, interactive: false).GetAwaiter().GetResult();
+            return new RoomsRead(graph.PagesAsync("/places/microsoft.graph.room?$top=100", scopes, Headers).ToBlockingEnumerable()
                 .OfType<JsonObject>().Select(ReadRoom).Where(r => r.Address.Length > 0)
                 .OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase).ToList());
         }
-        catch (SignInNeededException)
+        catch (Exception error) when (error is SignInNeededException or GraphRequestException { Status: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden }
+                                      && Missing(error, scopes, RoomsContext, "/places") is { } why)
         {
-            return new RoomsRead(null, $"{config.RoomsScope} not granted");
+            // "Place.Read.All needs an admin's approval", "the sign-in has expired", or "Graph refused /places with
+            // 403 ErrorAccessDenied: Access is denied" (0.13.1: the kind, through background-tools-lib).
+            return new RoomsRead(null, why.Kind == PermissionProblemKind.RefusedByGraph ? why.Detail : why.Summary, why.Fix);
         }
-        catch (GraphRequestException error) when ((int)error.Status is 401 or 403)
-        {
-            return new RoomsRead(null, Refused("/places", error));
-        }
-    }
-
-    /// <summary>"Graph refused /places with 403 ErrorAccessDenied: Access is denied" (0.13.0): the status, and Graph's
-    /// error code and the start of its message where the body has them.</summary>
-    internal static string Refused(string what, GraphRequestException error)
-    {
-        string? code = null, message = null;
-        try
-        {
-            if (JsonNode.Parse(error.Body) is JsonObject body && body["error"] is JsonObject e)
-            {
-                code = Text(e, "code");
-                message = Text(e, "message");
-            }
-        }
-        catch (System.Text.Json.JsonException)
-        {
-        }
-        var text = $"Graph refused {what} with {(int)error.Status}";
-        if (code is { Length: > 0 })
-            text += " " + code;
-        if (message is { Length: > 0 })
-        {
-            message = message.ReplaceLineEndings(" ").Trim().TrimEnd('.');
-            text += ": " + (message.Length <= 100 ? message : message[..100] + "...");
-        }
-        return text;
     }
 
     /// <summary>A Graph room place.</summary>
@@ -408,9 +375,13 @@ public sealed class GraphSource(GraphClient graph, Config config) : ISource
             var reply = graph.RequestAsync(path, HttpMethod.Get, null, [scope], null, interactive: false).GetAwaiter().GetResult();
             return new PresenceRead("shown", ReadPresence(reply));
         }
-        catch (SignInNeededException)
+        catch (Exception error) when (error is SignInNeededException or GraphRequestException { Status: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden }
+                                      && Missing(error, [scope], PresenceContext, "/presence") is { } why)
         {
-            return new PresenceRead("not-granted", null, $"{scope} not granted yet");
+            // Refused with the permission held: this person's status isn't readable (as a 404).
+            return why.Kind == PermissionProblemKind.RefusedByGraph
+                ? new PresenceRead("not-available", null, why.Detail)
+                : new PresenceRead("not-granted", null, why.Message);
         }
         catch (GraphRequestException error) when ((int)error.Status is 403 or 404)
         {
@@ -454,9 +425,39 @@ public sealed class GraphSource(GraphClient graph, Config config) : ISource
         }
         catch (Exception error) when (error is SignInNeededException or GraphRequestException)
         {
+            // The line is simply left out; why goes to the log once (0.13.1).
+            if (error is SignInNeededException or GraphRequestException { Status: HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden })
+                Missing(error, [scope], AutoReplyContext, "/me/getMailTips");
             return null;
         }
     }
+
+    /// <summary>The missing permission or refusal explained (0.13.1): not consented, needs an admin, the sign-in
+    /// expired, or refused by Graph, with the fix, through background-tools-lib's PermissionProblems. Logged once per
+    /// feature and kind.</summary>
+    private PermissionProblem? Missing(Exception error, IReadOnlyList<string> scopes, PermissionContext context, string what)
+    {
+        var why = graph.Explain(error, scopes, context, what);
+        if (why is not null && logged.Add($"{context.Feature}|{why.Kind}"))
+            Log?.Invoke($"{context.Feature}: {why.Message}");
+        return why;
+    }
+
+    private readonly HashSet<string> logged = [];
+
+    /// <summary>Where a missing permission or a refusal is logged (the settings' log_file).</summary>
+    public Action<string>? Log { get; init; }
+
+    /// <summary>What each optional permission is for, and the command that asks for it (0.13.1).</summary>
+    internal PermissionContext RoomsContext => new(Cli.Prog) { Feature = "slots and rooms: the directory's meeting rooms" };
+
+    internal PermissionContext PresenceContext => new(Cli.Prog)
+    {
+        Feature = "free: Teams status",
+        ConsentCommand = $"{Cli.Prog} sign-in --presence",
+    };
+
+    internal PermissionContext AutoReplyContext => new(Cli.Prog) { Feature = "free: automatic replies (MailTips)" };
 
     /// <summary>A MailTips entry's automatic reply: null when off; "" when on with no text; else its first line.</summary>
     internal static string? ReadAutoReply(JsonObject? tips)

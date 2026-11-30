@@ -242,7 +242,7 @@ public sealed record SlotsReport(SlotRequest Request, string TimeZone, int Consi
 /// couldn't be read: NotRead says why). Mode: room_list. Filled: (the address in lower case, "capacity:" or "floor:"
 /// and the source) for each value filled in from the other source.</summary>
 public sealed record RoomListing(IReadOnlyList<Room> Rooms, string From, string Mode, string? NotRead,
-    IReadOnlySet<(string Address, string What)> Filled)
+    IReadOnlySet<(string Address, string What)> Filled, string? NotReadFix = null)
 {
     /// <summary>Where a room's capacity or floor was filled in from ("directory" or "settings"), or null when it's
     /// the list's own.</summary>
@@ -421,7 +421,7 @@ public static class Slots
         var filled = new HashSet<(string, string)>();
         static Room Named(Room r) => r.Name.Length > 0 ? r : r with { Name = r.Address };
         if (read.Rooms is not { } directory)
-            return new RoomListing([.. listed.Select(Named)], "settings", settings.RoomList, read.Why ?? $"{config.RoomsScope} not granted", filled);
+            return new RoomListing([.. listed.Select(Named)], "settings", settings.RoomList, read.Why ?? $"{config.RoomsScope} not granted", filled, read.Fix);
 
         Room Fill(Room into, Room from, string origin)
         {

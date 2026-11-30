@@ -67,13 +67,16 @@ internal sealed class FakeSource : ISource
     /// <summary>Why the directory's rooms can't be read, when DirectoryRooms is null.</summary>
     public string DirectoryRoomsWhy { get; set; } = "Place.Read.All not granted";
 
+    /// <summary>The fix for that, if any.</summary>
+    public string? DirectoryRoomsFix { get; set; }
+
     /// <summary>Rooms' bookings by address; a room not here can't be read.</summary>
     public Dictionary<string, List<(DateTime Start, DateTime End)>> Bookings { get; } = new(StringComparer.OrdinalIgnoreCase);
 
     public RoomsRead Rooms()
     {
         Asked.Add("rooms");
-        return new RoomsRead(DirectoryRooms, DirectoryRooms is null ? DirectoryRoomsWhy : null);
+        return new RoomsRead(DirectoryRooms, DirectoryRooms is null ? DirectoryRoomsWhy : null, DirectoryRooms is null ? DirectoryRoomsFix : null);
     }
 
     public IReadOnlyDictionary<string, IReadOnlyList<(DateTime Start, DateTime End)>?> RoomBookings(

@@ -572,7 +572,7 @@ public static class Free
                 b.Append(presence.State switch
                 {
                     "shown" => PresenceLine(presence.Presence!),
-                    "not-granted" => $"status waiting on IT ({presence.Why ?? "permission not granted yet"})",
+                    "not-granted" => $"status not shown: {presence.Why ?? "the permission isn't granted yet"}",
                     "not-available" => "status not available for them",
                     _ => $"status couldn't be read ({presence.Why ?? "unknown error"})",
                 }).Append('\n');
