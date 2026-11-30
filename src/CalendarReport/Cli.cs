@@ -52,7 +52,7 @@ public static class Cli
         "    calendar-report contacts [PEOPLE...]     when you last met, and next meet, the people in your rings\n" +
         "    calendar-report slots PEOPLE... --minutes N   times for a meeting with them, and what's in the way\n" +
         "    calendar-report free PEOPLE...           when they're free today for a quick call, and their Teams status\n" +
-        "    calendar-report rooms                    the meeting rooms `slots` chooses from, best first\n" +
+        "    calendar-report rooms                    the meeting rooms `slots` chooses from, in the order tried\n" +
         "    calendar-report who PEOPLE...            who those words mean (names looked up in the directory)\n" +
         "    calendar-report groups                   the groups in the settings\n" +
         "    calendar-report config                   create the settings file (if missing) and say where it is\n" +
@@ -297,20 +297,32 @@ public static class Cli
         return options.Format == "json" ? Summaries.Json(report) : Summaries.Table(report);
     }
 
-    /// <summary>`rooms` (0.10.0): the meeting rooms `slots` chooses from, in the order it tries them, and where the
-    /// list came from (the directory, or the settings when rooms_scope isn't granted).</summary>
+    /// <summary>`rooms` (0.10.0): the meeting rooms `slots` chooses from, in the order it tries them; which room_list
+    /// (0.13.0), where the list came from (the directory, or the settings, and why the directory's couldn't be read),
+    /// a size or floor filled in from the other source, and the low-priority rooms (last) marked.</summary>
     private static string RoomsCommand(Config config, ISource source)
     {
-        var (rooms, from) = Slots.RoomList(config, source);
+        var listing = Slots.RoomList(config, source);
+        var rooms = listing.Rooms;
+        var count = $"{rooms.Count} room{(rooms.Count == 1 ? "" : "s")}";
         var b = new StringBuilder();
-        b.Append(from == "directory"
-            ? $"{rooms.Count} room{(rooms.Count == 1 ? "" : "s")} from the directory ({config.RoomsScope} granted)"
-            : $"{rooms.Count} room{(rooms.Count == 1 ? "" : "s")} from the settings ({config.RoomsScope} not granted)");
+        b.Append(listing.Mode == "listed"
+            ? "room_list = \"listed\": only the rooms in [[slots.rooms]]; the directory fills in blanks.\n"
+            : "room_list = \"directory\": the directory's rooms; [[slots.rooms]] fills in blanks and adds rooms.\n");
+        b.Append(listing.From switch
+        {
+            "directory" => $"{count} from the directory ({config.RoomsScope} granted)",
+            "listed" => $"{count} from the settings, blanks filled from the directory ({config.RoomsScope} granted)",
+            _ => $"{count} from the settings ({listing.NotRead})",
+        });
         b.Append(rooms.Count == 0 ? ".\n" : ", in the order slots tries them:\n");
+        string From(Room r, string what) => listing.FilledFrom(r, what) is { } origin ? $" ({origin})" : "";
         foreach (var r in Slots.RankRooms(rooms, config.Slots))
             b.Append("  ").Append(r.Name).Append(" <").Append(r.Address).Append(">  seats ")
-                .Append(r.Capacity?.ToString(CultureInfo.InvariantCulture) ?? "?").Append("  floor ").Append(r.Floor ?? "?")
-                .Append(r.Building is { } building ? "  " + building : "").Append('\n');
+                .Append(r.Capacity?.ToString(CultureInfo.InvariantCulture) ?? "?").Append(From(r, "capacity"))
+                .Append("  floor ").Append(r.Floor ?? "?").Append(From(r, "floor"))
+                .Append(r.Building is { } building ? "  " + building : "")
+                .Append(r.LowPriority ? "  low priority" : "").Append('\n');
         return b.ToString();
     }
 

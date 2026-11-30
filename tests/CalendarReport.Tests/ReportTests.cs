@@ -61,16 +61,19 @@ internal sealed class FakeSource : ISource
     public Dictionary<string, Recurrence> Masters { get; } = [];
     public Recurrence? Series(Person person, string seriesMasterId) => Masters.GetValueOrDefault(seriesMasterId);
 
-    /// <summary>The directory's rooms; null: refused (the rooms permission not granted).</summary>
+    /// <summary>The directory's rooms; null: refused (the rooms permission not granted, or DirectoryRoomsWhy).</summary>
     public List<Room>? DirectoryRooms { get; set; }
+
+    /// <summary>Why the directory's rooms can't be read, when DirectoryRooms is null.</summary>
+    public string DirectoryRoomsWhy { get; set; } = "Place.Read.All not granted";
 
     /// <summary>Rooms' bookings by address; a room not here can't be read.</summary>
     public Dictionary<string, List<(DateTime Start, DateTime End)>> Bookings { get; } = new(StringComparer.OrdinalIgnoreCase);
 
-    public IReadOnlyList<Room>? Rooms()
+    public RoomsRead Rooms()
     {
         Asked.Add("rooms");
-        return DirectoryRooms;
+        return new RoomsRead(DirectoryRooms, DirectoryRooms is null ? DirectoryRoomsWhy : null);
     }
 
     public IReadOnlyDictionary<string, IReadOnlyList<(DateTime Start, DateTime End)>?> RoomBookings(

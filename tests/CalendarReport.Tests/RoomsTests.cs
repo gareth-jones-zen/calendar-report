@@ -97,9 +97,9 @@ public sealed class RoomsTests : IDisposable
         var room = At(report, "2026-11-23T09:00").Room!;
         Assert.Equal("Directory 3.A", room.Name);
         Assert.Equal(4, room.Capacity);   // the directory left it blank; the settings know it
-        var (rooms, from) = Slots.RoomList(config, source);
-        Assert.Equal("directory", from);
-        Assert.Contains(rooms, r => r.Address == R3Big);   // only the settings name it: added
+        var listing = Slots.RoomList(config, source);
+        Assert.Equal("directory", listing.From);
+        Assert.Contains(listing.Rooms, r => r.Address == R3Big);   // only the settings name it: added
     }
 
     [Fact]
@@ -302,9 +302,10 @@ public sealed class RoomsTests : IDisposable
         var (code, output, error) = Run(Hourly + "room_floors = [\"3\", \"2\"]\n" + ListedRooms, "rooms");
         Assert.True(code == 0, error);
         var lines = output.Split('\n', StringSplitOptions.RemoveEmptyEntries);
-        Assert.Equal("3 rooms from the settings (Place.Read.All not granted), in the order slots tries them:", lines[0]);
-        Assert.Equal("  Room 3.A <room3.a@example.com>  seats 4  floor 3", lines[1]);
-        Assert.StartsWith("  Room 3.B", lines[2], StringComparison.Ordinal);
-        Assert.StartsWith("  Room 2.A", lines[3], StringComparison.Ordinal);
+        Assert.Equal("room_list = \"directory\": the directory's rooms; [[slots.rooms]] fills in blanks and adds rooms.", lines[0]);
+        Assert.Equal("3 rooms from the settings (Place.Read.All not granted), in the order slots tries them:", lines[1]);
+        Assert.Equal("  Room 3.A <room3.a@example.com>  seats 4  floor 3", lines[2]);
+        Assert.StartsWith("  Room 3.B", lines[3], StringComparison.Ordinal);
+        Assert.StartsWith("  Room 2.A", lines[4], StringComparison.Ordinal);
     }
 }

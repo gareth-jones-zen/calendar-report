@@ -79,7 +79,7 @@ public sealed class RetryTests : IDisposable
         var http = new FakeHttp();
         http.Reply(HttpStatusCode.GatewayTimeout);
         http.Reply(HttpStatusCode.OK, "{\"value\": []}");
-        Assert.Empty(http.Source(Settings()).Rooms()!);
+        Assert.Empty(http.Source(Settings()).Rooms().Rooms!);
         Assert.Equal(["GET /v1.0/places/microsoft.graph.room", "GET /v1.0/places/microsoft.graph.room"], http.Seen);
     }
 }

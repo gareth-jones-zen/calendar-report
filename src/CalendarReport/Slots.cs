@@ -13,13 +13,19 @@ public sealed partial class SlotSettings
 {
     private static readonly string[] Keys =
         ["rules", "hours", "lunch", "step_minutes", "max_candidates", "per_day", "clean_extra", "past_by_days", "org_domain",
-         "rooms", "room_floors", "room_prefer"];
+         "rooms", "room_list", "room_floors", "room_prefer"];
 
-    private static readonly string[] RoomKeys = ["name", "address", "capacity", "floor"];
+    private static readonly string[] RoomKeys = ["name", "address", "capacity", "floor", "priority"];
 
-    /// <summary>[[slots.rooms]] (0.10.0): the meeting rooms, used when the directory's can't be read (rooms_scope not
-    /// granted), and filling in a capacity or floor the directory leaves blank.</summary>
+    /// <summary>[[slots.rooms]] (0.10.0): the meeting rooms. With room_list "directory", used when the directory's
+    /// can't be read, filling in a capacity or floor the directory leaves blank, and adding rooms; with "listed", the
+    /// only rooms offered. A room with no name here has "" (the directory's name, else its address, is used).</summary>
     public IReadOnlyList<Room> Rooms { get; init; } = [];
+
+    /// <summary>room_list (0.13.0): "directory" (the default), the directory's rooms with [[slots.rooms]] filling
+    /// blanks and adding rooms; or "listed", exactly the rooms in [[slots.rooms]], the directory only filling in a
+    /// name, capacity or floor they leave blank.</summary>
+    public string RoomList { get; init; } = "directory";
 
     /// <summary>room_floors (0.10.0): floors whose rooms come first, in this order (GJ: the third floor first).</summary>
     public IReadOnlyList<string> RoomFloors { get; init; } = [];
@@ -70,6 +76,9 @@ public sealed partial class SlotSettings
 
     [GeneratedRegex(@"^([01]\d|2[0-3]):[0-5]\d-(([01]\d|2[0-3]):[0-5]\d|24:00)\z", RegexOptions.CultureInvariant)]
     private static partial Regex Window();
+
+    /// <summary>A settings value as it was written, for an error message.</summary>
+    private static string Shown(object? value) => value is string text ? $"\"{text}\"" : Convert.ToString(value, CultureInfo.InvariantCulture) ?? "nothing";
 
     internal static SlotSettings Parse(TomlTable raw, string file)
     {
@@ -126,7 +135,11 @@ public sealed partial class SlotSettings
                 var address = Required("address");
                 if (!address.Contains('@'))
                     throw Bad($"[[slots.rooms]] {n}: address should be the room's email address.");
-                rooms.Add(new Room(Required("name"), address, capacity, floor));
+                var name = room.ContainsKey("name") ? Required("name") : "";
+                var priority = !room.TryGetValue("priority", out var pv) ? "normal"
+                    : pv is string ps && ps.Trim() is "normal" or "low" ? ps.Trim()
+                    : throw Bad($"[[slots.rooms]] {n}: priority should be \"normal\" or \"low\" (got {Shown(pv)}).");
+                rooms.Add(new Room(name, address, capacity, floor, LowPriority: priority == "low"));
             }
         }
         var floors = new List<string>();
@@ -149,6 +162,12 @@ public sealed partial class SlotSettings
             }
         }
 
+        var roomList = !table.TryGetValue("room_list", out var lv) ? "directory"
+            : lv is string ls && ls.Trim() is "directory" or "listed" ? ls.Trim()
+            : throw Bad($"slots.room_list should be \"directory\" or \"listed\" (got {Shown(lv)}).");
+        if (roomList == "listed" && rooms.Count == 0)
+            throw Bad("slots.room_list = \"listed\" offers only the rooms in [[slots.rooms]], and there are none.");
+
         var hours = Range("hours");
         var lunch = Range("lunch");
         return new SlotSettings
@@ -165,6 +184,7 @@ public sealed partial class SlotSettings
             PastByDays = Whole("past_by_days", 5, 0, 30),
             OrgDomain = Text("org_domain"),
             Rooms = rooms,
+            RoomList = roomList,
             RoomFloors = floors,
             RoomPrefer = prefer,
         };
@@ -216,6 +236,20 @@ public sealed record RelatedMeeting(string Subject, DateTime Start, DateTime End
 public sealed record SlotsReport(SlotRequest Request, string TimeZone, int Considered, int RuledOut,
     IReadOnlyList<SlotCandidate> Candidates, IReadOnlyList<string> Notes, IReadOnlyList<RelatedMeeting>? Related = null,
     IReadOnlyList<string>? TitlesOnly = null, string? RoomsFrom = null);
+
+/// <summary>The rooms `slots` chooses from (0.13.0). From: "directory" (the directory's, room_list "directory"),
+/// "listed" ([[slots.rooms]] with the directory filling blanks, room_list "listed") or "settings" (the directory's
+/// couldn't be read: NotRead says why). Mode: room_list. Filled: (the address in lower case, "capacity:" or "floor:"
+/// and the source) for each value filled in from the other source.</summary>
+public sealed record RoomListing(IReadOnlyList<Room> Rooms, string From, string Mode, string? NotRead,
+    IReadOnlySet<(string Address, string What)> Filled)
+{
+    /// <summary>Where a room's capacity or floor was filled in from ("directory" or "settings"), or null when it's
+    /// the list's own.</summary>
+    public string? FilledFrom(Room room, string what) =>
+        Filled.Contains((room.Address.ToLowerInvariant(), what + ":directory")) ? "directory"
+        : Filled.Contains((room.Address.ToLowerInvariant(), what + ":settings")) ? "settings" : null;
+}
 
 /// <summary>`slots`: candidate times for a meeting with several people, and for each person what's in the way,
 /// labelled fixed, soft or movable by rules (0.7.0; assistant/designs/meeting-slots). It only reads, and only prints:
@@ -373,26 +407,58 @@ public static class Slots
             [.. everyone.Where(p => titlesOnly.Contains(p.Person.Address)).Select(p => p.Person.Name)], roomsFrom);
     }
 
-    /// <summary>The rooms to choose from (0.10.0): the directory's (Graph /places), with a capacity or floor it leaves
-    /// blank filled in from [[slots.rooms]] and any room only the settings name added; or, when the directory's are
-    /// refused, the settings' alone. Which it was: "directory" or "settings".</summary>
-    internal static (IReadOnlyList<Room> Rooms, string From) RoomList(Config config, ISource source)
+    /// <summary>The rooms to choose from, and where they came from (<see cref="RoomListing"/>). With room_list
+    /// "directory" (0.10.0): the directory's (Graph /places), a capacity or floor it leaves blank filled in from
+    /// [[slots.rooms]], and any room only the settings name added. With "listed" (0.13.0): exactly [[slots.rooms]],
+    /// a name, capacity or floor they leave blank filled in from the directory; a directory room not listed is never
+    /// offered. Either way, when the directory's can't be read, the settings' alone. A room's priority is the
+    /// settings'.</summary>
+    internal static RoomListing RoomList(Config config, ISource source)
     {
-        var listed = config.Slots.Rooms;
-        if (source.Rooms() is not { } directory)
-            return (listed, "settings");
-        var byAddress = listed.ToDictionary(r => r.Address, StringComparer.OrdinalIgnoreCase);
+        var settings = config.Slots;
+        var listed = settings.Rooms;
+        var read = source.Rooms();
+        var filled = new HashSet<(string, string)>();
+        static Room Named(Room r) => r.Name.Length > 0 ? r : r with { Name = r.Address };
+        if (read.Rooms is not { } directory)
+            return new RoomListing([.. listed.Select(Named)], "settings", settings.RoomList, read.Why ?? $"{config.RoomsScope} not granted", filled);
+
+        Room Fill(Room into, Room from, string origin)
+        {
+            if (into.Capacity is null && from.Capacity is not null)
+                filled.Add((into.Address.ToLowerInvariant(), "capacity:" + origin));
+            if (into.Floor is null && from.Floor is not null)
+                filled.Add((into.Address.ToLowerInvariant(), "floor:" + origin));
+            return into with
+            {
+                Name = into.Name.Length > 0 ? into.Name : from.Name,
+                Capacity = into.Capacity ?? from.Capacity,
+                Floor = into.Floor ?? from.Floor,
+                Building = into.Building ?? from.Building,
+            };
+        }
+
+        var directoryRooms = directory.GroupBy(r => r.Address, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+        if (settings.RoomList == "listed")
+            return new RoomListing([.. listed.Select(s => Named(directoryRooms.TryGetValue(s.Address, out var d) ? Fill(s, d, "directory") : s))],
+                "listed", "listed", null, filled);
+
+        var byAddress = listed.GroupBy(r => r.Address, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
         var merged = directory.Select(r => byAddress.TryGetValue(r.Address, out var s)
-            ? r with { Capacity = r.Capacity ?? s.Capacity, Floor = r.Floor ?? s.Floor } : r).ToList();
-        merged.AddRange(listed.Where(s => !merged.Any(r => string.Equals(r.Address, s.Address, StringComparison.OrdinalIgnoreCase))));
-        return (merged, "directory");
+            ? Fill(r, s, "settings") with { LowPriority = s.LowPriority } : r).ToList();
+        merged.AddRange(listed.Where(s => !directoryRooms.ContainsKey(s.Address)).Select(Named));
+        return new RoomListing(merged, "directory", "directory", null, filled);
     }
 
-    /// <summary>The order rooms are offered in: room_floors first (in their order), then rooms matching room_prefer,
-    /// then the smallest that fits (a room of unknown size last), then by name.</summary>
+    /// <summary>The order rooms are offered in: rooms of normal priority before low ones (0.13.0), whatever the floor;
+    /// then room_floors (in their order), then rooms matching room_prefer, then the smallest that fits (a room of
+    /// unknown size last), then by name.</summary>
     internal static List<Room> RankRooms(IEnumerable<Room> rooms, SlotSettings settings) =>
         [.. rooms
-            .OrderBy(r => r.Floor is { } f && settings.RoomFloors.Contains(f, StringComparer.OrdinalIgnoreCase)
+            .OrderBy(r => r.LowPriority ? 1 : 0)
+            .ThenBy(r => r.Floor is { } f && settings.RoomFloors.Contains(f, StringComparer.OrdinalIgnoreCase)
                 ? settings.RoomFloors.ToList().FindIndex(x => string.Equals(x, f, StringComparison.OrdinalIgnoreCase))
                 : settings.RoomFloors.Count)
             .ThenBy(r => settings.RoomPrefer is { } p && (p.IsMatch(r.Name) || p.IsMatch(r.Address)) ? 0 : 1)
@@ -406,16 +472,17 @@ public static class Slots
     private static (List<SlotCandidate>, string?) WithRooms(List<SlotCandidate> candidates, Config config, ISource source,
         int size, DateTime from, DateTime to, List<string> notes)
     {
-        var (rooms, roomsFrom) = RoomList(config, source);
+        var listing = RoomList(config, source);
+        var rooms = listing.Rooms;
         if (rooms.Count == 0)
         {
-            notes.Add(roomsFrom == "settings"
-                ? $"No meeting rooms known: the directory's can't be read ({config.RoomsScope} not granted) and the settings list none ([[slots.rooms]])."
+            notes.Add(listing.From == "settings"
+                ? $"No meeting rooms known: the directory's can't be read ({listing.NotRead}) and the settings list none ([[slots.rooms]])."
                 : "No meeting rooms known: the directory lists none and the settings list none ([[slots.rooms]]).");
-            return (candidates, roomsFrom);
+            return (candidates, listing.From);
         }
-        if (roomsFrom == "settings")
-            notes.Add($"Room sizes from settings ({config.RoomsScope} not granted).");
+        if (listing.From == "settings")
+            notes.Add($"Room sizes from settings ({listing.NotRead}).");
         var fitting = RankRooms(rooms.Where(r => r.Capacity is null || r.Capacity >= size), config.Slots);
         if (fitting.Count == 0)
             notes.Add($"No room known seats {size}.");
@@ -431,7 +498,7 @@ public static class Slots
 
         var result = candidates.Select(c => c.OwnerLocation != "office" ? c
             : c with { RoomSought = true, Room = fitting.FirstOrDefault(r => Free(r, c.Start, c.End)) }).ToList();
-        return (result, roomsFrom);
+        return (result, listing.From);
     }
 
     /// <summary>What's shown (0.9.0): the best of each day, sooner days first (inside the by date, then past it), so a

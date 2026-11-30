@@ -36,7 +36,8 @@ look people up by name) on Microsoft's "Graph Command Line Tools" app. The first
 organisations need an admin to approve. **Free/busy** (below) needs **Calendars.Read** (`free_busy_scope`), which a
 sign-in shared with another tool usually already holds. **Meeting rooms** (`slots`, 0.10.0) are read from the
 directory with **Place.Read.All** (`rooms_scope`), which needs an admin's consent; it's only ever asked for silently,
-and without it the rooms come from the settings (`[[slots.rooms]]`). **Teams status** (`free`, 0.12.0) needs
+and without it the rooms come from the settings (`[[slots.rooms]]`); `[slots] room_list = "listed"` offers only the
+settings' rooms even with it. **Teams status** (`free`, 0.12.0) needs
 **Presence.Read.All** (`[free] presence_scope`), asked for silently only; organisations that restrict user consent need
 an admin to approve it (`sign-in --presence` raises the request). Without it `free` still answers, and says the status
 is waiting on IT. **Automatic replies** (`free`) are read through MailTips with **Mail.Read** (`[free]
@@ -62,7 +63,7 @@ calendar-report summary [PEOPLE...]             where their time went, by week (
 calendar-report contacts [PEOPLE...]            when you last met, and next meet, the people in your rings (see Contacts)
 calendar-report slots PEOPLE... --minutes N     times for a meeting with them, and what's in the way (see Slots)
 calendar-report free PEOPLE...                  when they're free today for a quick call, and their Teams status (see Free to call)
-calendar-report rooms                           the meeting rooms slots chooses from, best first (see Slots)
+calendar-report rooms                           the meeting rooms slots chooses from, in the order tried, which room_list and where each size came from (see Slots)
 calendar-report who PEOPLE...                   who those words mean
 calendar-report groups                          the groups in the settings
 calendar-report config                          create the settings file and say where it is
@@ -345,15 +346,30 @@ calendar-report slots ann@example.com --optional bob@example.com --minutes 30 --
 **Rooms** (0.10.0): **only on your office days** (your work plan says office at the start), and only for `--place
 in-person` or `either`; a remote day gets no room, and an online meeting looks for none.
 
-- **The rooms** come from the directory (Graph's `/places`, with `rooms_scope`, default `Place.Read.All`, asked for
-  silently, never with a browser). `[[slots.rooms]]` fills in a capacity or floor the directory leaves blank, and adds
-  any room only it names. **When the permission isn't granted, `[[slots.rooms]]` alone is used**, and the run says
-  "Room sizes from settings (Place.Read.All not granted)". `calendar-report rooms` lists them, in the order tried,
-  and where they came from.
+- **The rooms** depend on `room_list`, with the directory read through Graph's `/places` (with `rooms_scope`,
+  default `Place.Read.All`, asked for silently, never with a browser):
+  - **`room_list = "directory"`** (the default): the directory's rooms. `[[slots.rooms]]` fills in a capacity or
+    floor the directory leaves blank, sets a room's `priority`, and adds any room only it names. Everything the
+    directory calls a room is offered, so a directory that lists charging points, shared diaries or desks as rooms
+    offers them too (a room with no capacity counts as fitting).
+  - **`room_list = "listed"`**: **exactly the rooms in `[[slots.rooms]]`**, matched to the directory by address
+    (case aside). The directory only fills in a name, capacity or floor the settings leave blank (and the building);
+    what the settings give wins. A directory room that isn't listed is never offered. It needs at least one
+    `[[slots.rooms]]`.
+  - **When the directory's rooms can't be read, `[[slots.rooms]]` alone is used** (in either mode), and the run says
+    why: "Room sizes from settings (Place.Read.All not granted)" when the permission can't be had silently, or
+    "Room sizes from settings (Graph refused /places with 403 ErrorAccessDenied: ...)" when Graph turns the request
+    down (its status, error code and the start of its message).
 - **Which room:** one that seats everyone asked (you, the essential and the optional; **a room with no capacity
   counts as fitting**) and is **free for the whole meeting** (its free/busy, through `getSchedule`; a room whose
-  bookings can't be read isn't offered, and the run says so). Of those, **the floors in `room_floors` first**, in
-  their order; then rooms matching `room_prefer`; then **the smallest that fits** (unknown sizes last); then by name.
+  bookings can't be read isn't offered, and the run says so). Of those, **rooms of `priority = "low"` come after
+  every normal room that fits**, whatever their floor; then, within each priority, **the floors in `room_floors`
+  first**, in their order; then rooms matching `room_prefer`; then **the smallest that fits** (unknown sizes last);
+  then by name.
+- **`calendar-report rooms`** lists them in the order tried (low-priority rooms last, marked `low priority`): first
+  which `room_list` is in force, then how many rooms and where they came from (the directory; the settings with the
+  directory's blanks filled in; or the settings alone, and why the directory's couldn't be read). A size or floor
+  filled in from the other source is marked `(directory)` or `(settings)`.
 - **None free that fits** is a catch: `room: no room free that fits` in the candidate's `gives`.
 - **Ranking is unchanged, except** that for `--place in-person` an office-day time with a room comes before one
   without, all else equal. Rooms are chosen before adjacent starts collapse, so a run of starts shares its room.
@@ -363,13 +379,22 @@ in-person` or `either`; a remote day gets no room, and an online meeting looks f
 [slots]
 room_floors = ["3", "2"]          # rooms on these floors first, in this order (default: none)
 room_prefer = '^Board'            # then rooms whose name or address matches (default: none)
+room_list = "listed"              # "directory" (default) or "listed": only the rooms below are offered
 
-[[slots.rooms]]                   # the rooms when the directory's can't be read; else filling in its blanks
-name = "Room 3.A"
+[[slots.rooms]]                   # every room offered, with "listed"; with "directory", filling in its blanks,
+name = "Room 3.A"                 # and used alone when the directory's can't be read
 address = "room3.a@example.com"
 capacity = 6                      # optional: none counts as fitting
 floor = "3"                       # optional
+
+[[slots.rooms]]
+address = "room2.b@example.com"   # name, capacity and floor optional: the directory's fill them in
+priority = "low"                  # "normal" (default) or "low": tried after every normal room that fits
 ```
+
+`room_list` other than `"directory"` or `"listed"`, `"listed"` with no `[[slots.rooms]]`, or a `priority` other than
+`"normal"` or `"low"` is a settings error (exit 2). A room with no `name` and nothing in the directory to fill it in is
+shown by its address.
 
 **The built-in labels** (used when the settings have no `[[rules.slots]]`), first match wins:
 
@@ -436,7 +461,8 @@ when this file has a `[leave]` section. Without one, the library's defaults are 
 
 **JSON:** `minutes`, `from`, `by`, `until`, `place`, `timeZone`, `people` (`name`, `address`, `essential`),
 `considered`, `ruledOut`, `notes`, `titlesOnly` (the names read through free/busy), `roomsFrom` (`directory`,
-`settings`, or null when no room was looked for), `roomOnly`, `topic` and `related` (with
+`listed` (the settings' list, the directory filling blanks), `settings` (the directory's couldn't be read), or null when
+no room was looked for), `roomOnly`, `topic` and `related` (with
 `--topic`: each `subject`, `start`, `end`, `organizer` (null for titles only) and `people`, who of those asked has
 it), and `candidates`: each with `start`, `end`, `latestStart` (null unless collapsed), `pastBy`, `ownerLocation` (your work
 plan: `office`, `remote`, `timeOff`, or null), `roomSought` (a room was looked for: your office day, in person or
@@ -601,7 +627,8 @@ log_file = "..."                     # optional; default %LOCALAPPDATA%\calendar
 time_zone = "GMT Standard Time"      # optional (a Windows name); default this PC's
 lookup_scope = "User.ReadBasic.All"  # optional: the permission for name lookups (User.Read.All works too)
 free_busy_scope = "Calendars.Read"   # optional: the permission free/busy is read with, for a calendar refused in full
-rooms_scope = "Place.Read.All"       # optional: the permission the directory's meeting rooms are read with (slots)
+rooms_scope = "Place.Read.All"       # optional: the permission the directory's meeting rooms are read with (slots);
+                                     # which rooms are offered is [slots] room_list, per room [[slots.rooms]] priority
                                      # (free's own permissions are in [free]: see Free to call)
 calendar_months_ahead = 3            # optional (1-24): how far ahead `contacts` looks for the next one booked, in
                                      # calendar months, usually from the base; [contacts] lookahead_days wins over it

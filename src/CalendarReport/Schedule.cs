@@ -66,9 +66,10 @@ public interface ISource
     /// <summary>A recurring meeting's pattern, from its series master in their calendar; null if it can't be read.</summary>
     Recurrence? Series(Person person, string seriesMasterId);
 
-    /// <summary>The organisation's meeting rooms, from the directory's places (Graph's /places, 0.10.0); null when
-    /// that's refused (the rooms permission isn't granted), so the settings' list is used instead.</summary>
-    IReadOnlyList<Room>? Rooms();
+    /// <summary>The organisation's meeting rooms, from the directory's places (Graph's /places, 0.10.0); no rooms,
+    /// and why, when they can't be read (the rooms permission isn't granted, or Graph refused /places), so the
+    /// settings' list is used instead.</summary>
+    RoomsRead Rooms();
 
     /// <summary>When each of these rooms is booked, through free/busy (getSchedule), by address; null for a room whose
     /// schedule can't be read.</summary>
@@ -93,7 +94,12 @@ public interface ISource
 
 /// <summary>A meeting room (0.10.0): its name and address, how many it seats (null: not known, which counts as
 /// fitting), its floor (as the directory or the settings give it) and building.</summary>
-public sealed record Room(string Name, string Address, int? Capacity, string? Floor, string? Building = null);
+public sealed record Room(string Name, string Address, int? Capacity, string? Floor, string? Building = null, bool LowPriority = false);
+
+/// <summary>What reading the directory's rooms gave: the rooms, or null and why not (0.13.0): "&lt;scope&gt; not
+/// granted" when the permission can't be had silently, or "Graph refused /places with &lt;status&gt; ..." when Graph
+/// answers 401 or 403.</summary>
+public sealed record RoomsRead(IReadOnlyList<Room>? Rooms, string? Why = null);
 
 /// <summary>Microsoft Graph. Reading someone else's calendar needs Calendars.Read.Shared and their calendar shared
 /// with you (as in Outlook). Times come back in the report's time zone (Prefer: outlook.timezone).
@@ -199,24 +205,58 @@ public sealed class GraphSource(GraphClient graph, Config config) : ISource
         return events.DistinctBy(e => (e.Start, e.End, e.Subject)).OrderBy(e => e.Start).ToList();
     }
 
-    public IReadOnlyList<Room>? Rooms()
+    public RoomsRead Rooms()
     {
         try
         {
             // Never a browser: a permission not yet granted is a fallback to the settings, not a sign-in.
             graph.TokenAsync([config.RoomsScope], interactive: false).GetAwaiter().GetResult();
-            return graph.PagesAsync("/places/microsoft.graph.room?$top=100", [config.RoomsScope], Headers).ToBlockingEnumerable()
-                .OfType<JsonObject>().Select(ReadRoom).Where(r => r.Address.Length > 0)
-                .OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase).ToList();
         }
         catch (SignInNeededException)
         {
-            return null;
+            return new RoomsRead(null, $"{config.RoomsScope} not granted");
+        }
+        try
+        {
+            return new RoomsRead(graph.PagesAsync("/places/microsoft.graph.room?$top=100", [config.RoomsScope], Headers).ToBlockingEnumerable()
+                .OfType<JsonObject>().Select(ReadRoom).Where(r => r.Address.Length > 0)
+                .OrderBy(r => r.Name, StringComparer.OrdinalIgnoreCase).ToList());
+        }
+        catch (SignInNeededException)
+        {
+            return new RoomsRead(null, $"{config.RoomsScope} not granted");
         }
         catch (GraphRequestException error) when ((int)error.Status is 401 or 403)
         {
-            return null;
+            return new RoomsRead(null, Refused("/places", error));
         }
+    }
+
+    /// <summary>"Graph refused /places with 403 ErrorAccessDenied: Access is denied" (0.13.0): the status, and Graph's
+    /// error code and the start of its message where the body has them.</summary>
+    internal static string Refused(string what, GraphRequestException error)
+    {
+        string? code = null, message = null;
+        try
+        {
+            if (JsonNode.Parse(error.Body) is JsonObject body && body["error"] is JsonObject e)
+            {
+                code = Text(e, "code");
+                message = Text(e, "message");
+            }
+        }
+        catch (System.Text.Json.JsonException)
+        {
+        }
+        var text = $"Graph refused {what} with {(int)error.Status}";
+        if (code is { Length: > 0 })
+            text += " " + code;
+        if (message is { Length: > 0 })
+        {
+            message = message.ReplaceLineEndings(" ").Trim().TrimEnd('.');
+            text += ": " + (message.Length <= 100 ? message : message[..100] + "...");
+        }
+        return text;
     }
 
     /// <summary>A Graph room place.</summary>

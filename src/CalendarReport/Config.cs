@@ -59,12 +59,17 @@ public sealed partial class Config
         "# max_candidates = 15\n" +
         "# per_day = 3                 # at most this many candidates from one day\n" +
         "# past_by_days = 5            # working days past --by that candidates may go to, marked\n" +
+        "# room_list = \"directory\"    # the rooms offered: \"directory\" (the directory's, [[slots.rooms]] filling\n" +
+        "#                             # blanks and adding rooms) or \"listed\" (only [[slots.rooms]], the directory\n" +
+        "#                             # filling blanks)\n" +
         "# room_floors = [\"3\", \"2\"]    # in person, on your office days: rooms on these floors first\n" +
-        "# [[slots.rooms]]             # the rooms, when the directory's can't be read (rooms_scope not granted)\n" +
-        "# name = \"Room 1\"\n" +
+        "# [[slots.rooms]]             # the rooms: every one offered with room_list = \"listed\"; else filling in the\n" +
+        "#                             # directory's blanks, and used alone when the directory's can't be read\n" +
+        "# name = \"Room 1\"             # optional when the directory can fill it in; else the address is shown\n" +
         "# address = \"room1@example.com\"\n" +
         "# capacity = 6                # optional: a room with none counts as fitting\n" +
         "# floor = \"3\"                 # optional\n" +
+        "# priority = \"low\"            # optional: \"normal\" (default) or \"low\": tried after every normal room that fits\n" +
         "\n" +
         "# How `free` reads someone's day for a quick call (see the README, \"Free to call\").\n" +
         "# [free]\n" +
@@ -93,7 +98,7 @@ public sealed partial class Config
     public string FreeBusyScope { get; init; } = "Calendars.Read";
 
     /// <summary>The permission the directory's meeting rooms (/places) are read with (0.10.0); asked for silently,
-    /// and when it isn't granted, `slots` uses [[slots.rooms]] instead.</summary>
+    /// and when it isn't granted (or Graph refuses /places), `slots` uses [[slots.rooms]] alone.</summary>
     public string RoomsScope { get; init; } = "Place.Read.All";
     public IReadOnlyDictionary<string, IReadOnlyList<string>> Groups { get; init; } = new Dictionary<string, IReadOnlyList<string>>();
 
