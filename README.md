@@ -54,7 +54,12 @@ a line for each optional permission: granted, or what's missing and the fix.
 **It only reads**: nothing is ever written to a calendar. Every call, the free/busy `getSchedule` POSTs included, is
 retried on a 429, a 5xx or a dropped connection, three tries in all; a `Retry-After` from Graph is honoured up to a
 minute a try (0.14.1, background-tools-lib's `Graph.MaxRetryAfter`), so a long one fails the call after its tries
-rather than holding the run.
+rather than holding the run. **At most three Outlook requests are in flight at once across all the tools** (0.14.2,
+background-tools-lib's machine-wide cap; Exchange allows about four per app per mailbox): the calendar reads,
+`getSchedule` and `getMailTips` each take a slot (a lock file in `%LOCALAPPDATA%\m365-graph\outlook-slots\`) for the
+call alone, so a report run while the scheduled tools wake waits its turn; a wait over 5 seconds is logged, and after 2
+minutes the call goes ahead anyway. Rooms (`/places`) and directory look-ups aren't capped. `M365GRAPH_OUTLOOK_SLOTS=0`
+turns the cap off.
 
 **A colleague's calendar that isn't shared in full** (0.8.0): many organisations' default sharing lets Outlook show
 a colleague's meetings with their titles, which an app can only read through free/busy (Graph's `getSchedule`), not
