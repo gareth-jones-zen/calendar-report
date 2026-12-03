@@ -303,7 +303,7 @@ public static class Cli
         }
         catch (Exception error)
         {
-            host.Err.WriteLine($"{error.GetType().Name}: {error.Message}");
+            host.Err.WriteLine(FailureText.Line(error));
             return 1;
         }
     }

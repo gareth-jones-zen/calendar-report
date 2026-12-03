@@ -641,6 +641,9 @@ rooms_scope = "Place.Read.All"       # optional: the permission the directory's 
                                      # (free's own permissions are in [free]: see Free to call)
 calendar_months_ahead = 3            # optional (1-24): how far ahead `contacts` looks for the next one booked, in
                                      # calendar months, usually from the base; [contacts] lookahead_days wins over it
+settle_minutes = 5                   # optional (0.14.0; 0-60, usually from the base): the window after a wake or logon
+                                     # the other tools retry quietly in; calendar-report runs on demand, so it only
+                                     # checks the value (background-tools-lib's Settling)
 
 [groups]                             # names for lists of people
 team = ["ann@example.com", "Bob Smith"]

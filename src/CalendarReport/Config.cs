@@ -2,6 +2,7 @@ using System.Text.RegularExpressions;
 using PyCompat;
 using Tomlyn;
 using Tomlyn.Model;
+using WinBackground;
 
 namespace CalendarReport;
 
@@ -82,7 +83,7 @@ public sealed partial class Config
 
     /// <summary>Every top-level setting: the strict check's list, and what a base file may supply.</summary>
     public static readonly string[] KnownKeys =
-        ["login_hint", "tenant", "msal_cache", "log_file", "time_zone", "lookup_scope", "free_busy_scope", "rooms_scope", "calendar_months_ahead", "groups", "summary", "view", "rules", "contacts", "slots", "free", "leave"];
+        ["login_hint", "tenant", "msal_cache", "log_file", "time_zone", "lookup_scope", "free_busy_scope", "rooms_scope", "calendar_months_ahead", "groups", "summary", "view", "rules", "contacts", "slots", "free", "leave", Settling.SettingName];
 
     private static readonly string[] TopKeys = KnownKeys;
 
@@ -179,6 +180,17 @@ public sealed partial class Config
         foreach (var key in raw.Keys)
             if (!TopKeys.Contains(key))
                 throw new UsageException($"{full}: unknown setting '{key}' (known: {string.Join(", ", TopKeys)}).");
+        try
+        {
+            // settle_minutes (top level, usually from the base): the window after a wake or logon that the shared
+            // libraries treat as settling (background-tools-lib's Settling). calendar-report runs on demand, so it only
+            // checks the value; 5 by default, 0 off.
+            Settling.Configure(raw, full);
+        }
+        catch (FormatException error)
+        {
+            throw new UsageException(error.Message);
+        }
 
         var folder = System.IO.Path.GetDirectoryName(full)!;
         string? Text(string key) => raw.TryGetValue(key, out var value)

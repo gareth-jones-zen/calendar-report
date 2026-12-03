@@ -277,6 +277,14 @@ public sealed class ReportTests : IDisposable
     }
 
     [Fact]
+    public void Settle_minutes_is_a_known_top_level_setting_checked_for_range()
+    {
+        Assert.Equal(0, Run("settle_minutes = 0\n" + Groups, "events").Code);
+        Assert.Contains("settle_minutes should be a whole number of minutes from 0 to 60", Run("settle_minutes = 61\n" + Groups, "events").Err);
+        WinBackground.Settling.Window = TimeSpan.FromMinutes(WinBackground.Settling.DefaultMinutes);
+    }
+
+    [Fact]
     public void Who_and_groups()
     {
         Assert.Equal("Ann Smith <ann@example.com>\nBob Jones <bob@example.com>\n", Run(Groups, "who", "team").Out);
