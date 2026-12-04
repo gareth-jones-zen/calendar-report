@@ -185,6 +185,28 @@ public sealed class ContactsTests : IDisposable
     }
 
     [Fact]
+    public void Each_series_and_person_is_read_once_however_many_rings_they_are_in_and_slow_reads_print_the_same()
+    {
+        // Ann is in both rings; Bob's group series counts too when the settings widen it.
+        source.Masters["s-group"] = Weekly("Team sync", new DateTime(2026, 9, 3), DayOfWeek.Thursday, new TimeSpan(9, 0, 0));
+        source.Calendars["me"].Add(
+            With(new DateTime(2026, 9, 3, 9, 0, 0), "Team sync", ["bob@example.com", "eve@example.com"]) with { SeriesMasterId = "s-group" });
+        var settings = Settings.Replace("max_attendees = 6", "max_attendees = 6\ncadence_max_attendees = 3");
+
+        var (code, quick, error) = Run(settings, "contacts", "--format", "json");
+        Assert.True(code == 0, error);
+        Assert.Equal(["s-ann", "s-group"], source.SeriesRead.Order(StringComparer.Ordinal));
+        Assert.Contains("ann@example.com", source.Resolved);
+        Assert.Equal(source.Resolved.Distinct(StringComparer.Ordinal), source.Resolved);
+
+        source.SeriesRead.Clear();
+        source.ReadDelay = TimeSpan.FromMilliseconds(30);
+        var (_, slow, _) = Run(settings, "contacts", "--format", "json");
+        Assert.Equal(quick, slow);
+        Assert.Equal(2, source.SeriesRead.Count);
+    }
+
+    [Fact]
     public void Past_the_wider_rings_gap_with_nothing_booked_is_flagged_with_why()
     {
         var json = Json();

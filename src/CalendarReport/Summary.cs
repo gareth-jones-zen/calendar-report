@@ -38,35 +38,46 @@ public sealed record SummaryReport(DateTime From, DateTime To, string TimeZone, 
     IReadOnlyList<PersonSummary> People);
 
 /// <summary>What the rules need to know beyond the event: who the person is, their manager, the groups' addresses and
-/// organisers' job titles, each looked up once.</summary>
+/// organisers' job titles, each looked up once. Safe to share between people read at once (0.15.0): each look-up is
+/// made under a lock, so it's still made once.</summary>
 public sealed class RuleContext(ISource source, Config config)
 {
     private readonly Dictionary<string, HashSet<string>> groups = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string?> managers = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, string?> titles = new(StringComparer.OrdinalIgnoreCase);
+    private readonly Lock gate = new();
 
     public string AddressOf(Person person) => (person.Address == "me" ? source.MyAddress() : person.Address).ToLowerInvariant();
 
     public HashSet<string> Group(string name)
     {
-        if (!groups.TryGetValue(name, out var set))
-            groups[name] = set = config.Groups[name]   // an address is taken as it is; a name is looked up
-                .Select(w => w.Contains('@') ? w.ToLowerInvariant() : AddressOf(source.Resolve(w))).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        return set;
+        lock (gate)
+        {
+            if (!groups.TryGetValue(name, out var set))
+                groups[name] = set = config.Groups[name]   // an address is taken as it is; a name is looked up
+                    .Select(w => w.Contains('@') ? w.ToLowerInvariant() : AddressOf(source.Resolve(w))).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            return set;
+        }
     }
 
     public string? Manager(Person person)
     {
-        if (!managers.TryGetValue(person.Address, out var manager))
-            managers[person.Address] = manager = source.Manager(person)?.ToLowerInvariant();
-        return manager;
+        lock (gate)
+        {
+            if (!managers.TryGetValue(person.Address, out var manager))
+                managers[person.Address] = manager = source.Manager(person)?.ToLowerInvariant();
+            return manager;
+        }
     }
 
     public string? Title(string address)
     {
-        if (!titles.TryGetValue(address, out var title))
-            titles[address] = title = source.JobTitle(address);
-        return title;
+        lock (gate)
+        {
+            if (!titles.TryGetValue(address, out var title))
+                titles[address] = title = source.JobTitle(address);
+            return title;
+        }
     }
 
     /// <summary>The first rule the event meets, and its place in the list (lower comes first in an overlap).</summary>
@@ -88,7 +99,14 @@ public sealed class RuleContext(ISource source, Config config)
     private string? owner;
 
     /// <summary>The owner: the signed-in user (0.7.0), lower case.</summary>
-    public string Owner => owner ??= source.MyAddress().ToLowerInvariant();
+    public string Owner
+    {
+        get
+        {
+            lock (gate)
+                return owner ??= source.MyAddress().ToLowerInvariant();
+        }
+    }
 
     /// <summary>The organisation's domain, for <c>external</c>: [slots] org_domain, or the owner's own.</summary>
     public string OrgDomain => config.Slots.OrgDomain?.ToLowerInvariant() ?? (Owner.Contains('@') ? Owner[(Owner.IndexOf('@') + 1)..] : "");

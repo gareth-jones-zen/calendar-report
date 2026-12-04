@@ -298,11 +298,14 @@ public static class Slots
             .Concat(request.Optional.Select(p => (Person: p, Essential: false))).ToList();
         var calendars = new Dictionary<string, IReadOnlyList<Event>?>(StringComparer.OrdinalIgnoreCase);
         var titlesOnly = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var (person, _) in everyone)
+        // Their calendars four at a time (0.15.0), then taken in order: a refusal is noted where it was before.
+        var reads = Fanout.Read(everyone, p => CalendarReads.Read(source, p.Person, from, to));
+        for (var index = 0; index < everyone.Count; index++)
         {
+            var person = everyone[index].Person;
             try
             {
-                var read = CalendarReads.Read(source, person, from, to);
+                var read = reads[index];
                 calendars[person.Address] = read.Events.Where(e => !e.Cancelled).ToList();
                 if (read.FreeBusyOnly)
                 {

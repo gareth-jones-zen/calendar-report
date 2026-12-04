@@ -159,7 +159,8 @@ public static class Free
         {
             // your own calendar refused: shown without your side
         }
-        var people = request.People.Select(p => ForPerson(config, source, request, p, me, ownerBusy, rules, context, now, today)).ToList();
+        // Four people at a time (0.15.0), in their order; the rules' look-ups are cached once for all (RuleContext locks).
+        var people = Fanout.All(request.People, p => ForPerson(config, source, request, p, me, ownerBusy, rules, context, now, today));
         return new FreeReport(request, now, today, config.TimeZone.Id, people);
     }
 

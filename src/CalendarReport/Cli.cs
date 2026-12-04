@@ -14,7 +14,7 @@ public sealed class CliHost
     public Func<string, string?> Env { get; init; } = Config.Environment;
 
     /// <summary>Where schedules come from, for these settings.</summary>
-    public Func<Config, ISource> Source { get; init; } = config => new GraphSource(Cli.GraphFor(config), config) { Log = Logger.Create(config.LogFile) };
+    public Func<Config, ISource> Source { get; init; } = config => new GraphSource(Cli.GraphFor(config), config) { Log = Cli.FileLog(config) };
 
     /// <summary>Sign in, interactively.</summary>
     public Action<Config> SignIn { get; init; } = Cli.SignIn;
@@ -26,7 +26,7 @@ public sealed class CliHost
     public Func<Config, IReadOnlyList<string>> OptionalPermissions { get; init; } = Cli.OptionalPermissions;
 
     /// <summary>The run log for these settings: `free` writes one line per run (how many people, how it ended).</summary>
-    public Func<Config, Action<string>> Log { get; init; } = config => Logger.Create(config.LogFile);
+    public Func<Config, Action<string>> Log { get; init; } = Cli.FileLog;
 
     public Func<DateTime> Today { get; init; } = () => DateTime.Today;
 
@@ -133,8 +133,22 @@ public static class Cli
         LoginHint = config.LoginHint,
         Scopes = [GraphSource.CalendarScope, config.LookupScope],
         SignInHint = "At a console, run: calendar-report sign-in",
-        Log = Logger.Create(config.LogFile),
+        Log = FileLog(config),
     });
+
+    private static readonly Lock LogGate = new();
+
+    /// <summary>The settings' log, one line at a time (0.15.0): people are read four at a time, and two lines appended
+    /// to the file at once could lose one.</summary>
+    public static Action<string> FileLog(Config config)
+    {
+        var log = Logger.Create(config.LogFile);
+        return text =>
+        {
+            lock (LogGate)
+                log(text);
+        };
+    }
 
     public static void SignIn(Config config) =>
         GraphFor(config).TokenAsync([GraphSource.CalendarScope, config.LookupScope], true).GetAwaiter().GetResult();
@@ -321,7 +335,9 @@ public static class Cli
         var (from, to) = Range(options, today);
         var rules = settings.Rules[view.Rules];
         var context = new RuleContext(source, config);
-        var summaries = people.Select(p => Summaries.Summarise(p, CalendarReads.Read(source, p, from, to).Events, settings, rules, context, from, to)).ToList();
+        // Their calendars four at a time (0.15.0); each summed up in turn, in their order (the rules' look-ups too).
+        var reads = Fanout.Read(people, p => CalendarReads.Read(source, p, from, to));
+        var summaries = people.Select((p, i) => Summaries.Summarise(p, reads[i].Events, settings, rules, context, from, to)).ToList();
         var report = new SummaryReport(from, to, config.TimeZone.Id, view, options.Depth ?? view.Depth,
             Summaries.Order(settings, rules, summaries), settings.FreeBands, summaries);
         return options.Format == "json" ? Summaries.Json(report) : Summaries.Table(report);

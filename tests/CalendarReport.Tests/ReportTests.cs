@@ -17,8 +17,48 @@ internal sealed class FakeSource : ISource
     public List<WorkSegment> MyPlan { get; } = [];
     public List<string> Asked { get; } = [];
 
-    public Person Resolve(string who) =>
-        People.TryGetValue(who, out var p) ? p : throw new UsageException($"No one in the directory is called '{who}'.");
+    /// <summary>Everything asked for, in the order asked: people are read four at a time (0.15.0), so under a lock.</summary>
+    private void Note(string what)
+    {
+        lock (Asked)
+            Asked.Add(what);
+    }
+
+    /// <summary>Who was looked up, and which series read, in the order asked.</summary>
+    public List<string> Resolved { get; } = [];
+    public List<string> SeriesRead { get; } = [];
+
+    /// <summary>Each read waits this long first, so reads at once overlap (tests of 0.15.0's fan-out).</summary>
+    public TimeSpan ReadDelay { get; set; }
+
+    private int inFlight;
+
+    /// <summary>The most reads (look-ups, calendars, series) in flight at once.</summary>
+    public int MostAtOnce { get; private set; }
+
+    private T Reading<T>(Func<T> read)
+    {
+        var now = Interlocked.Increment(ref inFlight);
+        lock (Asked)
+            MostAtOnce = Math.Max(MostAtOnce, now);
+        try
+        {
+            if (ReadDelay > TimeSpan.Zero)
+                Thread.Sleep(ReadDelay);
+            return read();
+        }
+        finally
+        {
+            Interlocked.Decrement(ref inFlight);
+        }
+    }
+
+    public Person Resolve(string who) => Reading(() =>
+    {
+        lock (Asked)
+            Resolved.Add(who);
+        return People.TryGetValue(who, out var p) ? p : throw new UsageException($"No one in the directory is called '{who}'.");
+    });
 
     /// <summary>People whose calendar itself is refused (403), as Graph does when it isn't shared in full.</summary>
     public HashSet<string> Refused { get; } = new(StringComparer.OrdinalIgnoreCase);
@@ -26,17 +66,17 @@ internal sealed class FakeSource : ISource
     /// <summary>What free/busy (getSchedule) gives for someone; anyone not here is refused there too.</summary>
     public Dictionary<string, List<Event>> FreeBusyCalendars { get; } = new(StringComparer.OrdinalIgnoreCase);
 
-    public IReadOnlyList<Event> Events(Person person, DateTime from, DateTime to)
+    public IReadOnlyList<Event> Events(Person person, DateTime from, DateTime to) => Reading(() =>
     {
-        Asked.Add($"events {person.Address} {from:yyyy-MM-dd} {to:yyyy-MM-dd}");
+        Note($"events {person.Address} {from:yyyy-MM-dd} {to:yyyy-MM-dd}");
         if (Refused.Contains(person.Address))
             throw new M365Graph.GraphRequestException(System.Net.HttpStatusCode.Forbidden, "GET", "/users/x/calendarView", "ErrorAccessDenied");
-        return Calendars.GetValueOrDefault(person.Address, []).Where(e => e.Start < to && e.End > from).ToList();
-    }
+        return (IReadOnlyList<Event>)Calendars.GetValueOrDefault(person.Address, []).Where(e => e.Start < to && e.End > from).ToList();
+    });
 
     public IReadOnlyList<Event> FreeBusy(Person person, DateTime from, DateTime to)
     {
-        Asked.Add($"freebusy {person.Address} {from:yyyy-MM-dd} {to:yyyy-MM-dd}");
+        Note($"freebusy {person.Address} {from:yyyy-MM-dd} {to:yyyy-MM-dd}");
         if (!FreeBusyCalendars.TryGetValue(person.Address, out var events))
             throw new M365Graph.GraphRequestException(System.Net.HttpStatusCode.Forbidden, "POST", "/me/calendar/getSchedule", "refused");
         return events.Where(e => e.Start < to && e.End > from).Select(e => e with { FreeBusy = true }).ToList();
@@ -59,7 +99,12 @@ internal sealed class FakeSource : ISource
 
     /// <summary>Recurring meetings' patterns, by series master id.</summary>
     public Dictionary<string, Recurrence> Masters { get; } = [];
-    public Recurrence? Series(Person person, string seriesMasterId) => Masters.GetValueOrDefault(seriesMasterId);
+    public Recurrence? Series(Person person, string seriesMasterId) => Reading(() =>
+    {
+        lock (Asked)
+            SeriesRead.Add(seriesMasterId);
+        return Masters.GetValueOrDefault(seriesMasterId);
+    });
 
     /// <summary>The directory's rooms; null: refused (the rooms permission not granted, or DirectoryRoomsWhy).</summary>
     public List<Room>? DirectoryRooms { get; set; }
@@ -75,14 +120,14 @@ internal sealed class FakeSource : ISource
 
     public RoomsRead Rooms()
     {
-        Asked.Add("rooms");
+        Note("rooms");
         return new RoomsRead(DirectoryRooms, DirectoryRooms is null ? DirectoryRoomsWhy : null, DirectoryRooms is null ? DirectoryRoomsFix : null);
     }
 
     public IReadOnlyDictionary<string, IReadOnlyList<(DateTime Start, DateTime End)>?> RoomBookings(
         IReadOnlyList<string> addresses, DateTime from, DateTime to)
     {
-        Asked.Add($"room bookings {string.Join(",", addresses)}");
+        Note($"room bookings {string.Join(",", addresses)}");
         return addresses.ToDictionary(a => a, a => Bookings.TryGetValue(a, out var b)
             ? (IReadOnlyList<(DateTime Start, DateTime End)>?)b.Where(x => x.Start < to && x.End > from).ToList() : null,
             StringComparer.OrdinalIgnoreCase);
@@ -96,14 +141,14 @@ internal sealed class FakeSource : ISource
     public Dictionary<string, PresenceRead> Presences { get; } = new(StringComparer.OrdinalIgnoreCase);
     public PresenceRead Presence(Person person, string? id)
     {
-        Asked.Add($"presence {person.Address}");
+        Note($"presence {person.Address}");
         return Presences.GetValueOrDefault(person.Address) ?? new PresenceRead("not-granted", null, "Presence.Read.All not granted yet");
     }
 
     public Dictionary<string, string> AutoReplies { get; } = new(StringComparer.OrdinalIgnoreCase);
     public string? AutoReply(Person person)
     {
-        Asked.Add($"auto-reply {person.Address}");
+        Note($"auto-reply {person.Address}");
         return AutoReplies.GetValueOrDefault(person.Address);
     }
 

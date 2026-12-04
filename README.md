@@ -61,6 +61,15 @@ call alone, so a report run while the scheduled tools wake waits its turn; a wai
 minutes the call goes ahead anyway. Rooms (`/places`) and directory look-ups aren't capped. `M365GRAPH_OUTLOOK_SLOTS=0`
 turns the cap off.
 
+**People are read four at a time** (0.15.0): their name look-ups, their calendars (`events`, `summary`, `slots`,
+`free`) and, in `contacts`, each look-up and each recurring meeting's pattern (each read once, however many rings
+it's in). What's printed is exactly what reading them one by one printed, in the same order, and a failure is the one
+reading them in turn would have hit first. The Outlook cap still holds: with four people at once, at most three of
+their calendar calls are on the wire and the fourth waits its turn (fewer when a scheduled tool holds a slot);
+directory look-ups aren't capped, so all four go at once. A week of seven people's calendars went from about 13 s to
+about 6 s. `contacts` gains little: its time is the one long read of your own calendar over the look-back and
+look-ahead (about 18 s for a busy one), which is a single paged read.
+
 **A colleague's calendar that isn't shared in full** (0.8.0): many organisations' default sharing lets Outlook show
 a colleague's meetings with their titles, which an app can only read through free/busy (Graph's `getSchedule`), not
 the calendar itself (that answers 403). So when a calendar is refused, `events`, `summary` and `slots` read that

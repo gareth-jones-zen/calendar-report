@@ -23,7 +23,9 @@ public static class Reports
 {
     private static readonly CultureInfo En = CultureInfo.InvariantCulture;
 
-    /// <summary>The people named (addresses, names, "me" or group names from the settings), each once, in order.</summary>
+    /// <summary>The people named (addresses, names, "me" or group names from the settings), each once, in order. Each
+    /// word is looked up once, four at a time (0.15.0: <see cref="Fanout"/>), the first that can't be found reported as
+    /// before.</summary>
     public static List<Person> People(IReadOnlyList<string> who, Config config, ISource source)
     {
         var words = new List<string>();
@@ -37,25 +39,28 @@ public static class Reports
                     words.Add(part);
             }
         }
+        var distinct = words.Distinct(StringComparer.Ordinal).ToList();
+        var found = Fanout.Read(distinct, source.Resolve);
         var people = new List<Person>();
         foreach (var word in words)
         {
-            var person = source.Resolve(word);
+            var person = found[distinct.IndexOf(word)];
             if (!people.Any(p => string.Equals(p.Address, person.Address, StringComparison.OrdinalIgnoreCase)))
                 people.Add(person);
         }
         return people;
     }
 
+    /// <summary>Each person's events and work plan, four people at a time (0.15.0), in their order.</summary>
     public static Report Read(IReadOnlyList<Person> people, ISource source, DateTime from, DateTime to, string zone,
         bool events, bool workPlan, bool cancelled) =>
-        new(from, to, zone, people.Select(p =>
+        new(from, to, zone, Fanout.All(people, p =>
         {
             var plan = workPlan ? source.WorkPlan(p, from, to) : null;
             var read = events ? CalendarReads.Read(source, p, from, to) : null;
             return new PersonSchedule(p, read?.Events.Where(e => cancelled || !e.Cancelled).ToList(),
                 plan, workPlan && plan is null, read?.FreeBusyOnly ?? false);
-        }).ToList());
+        }));
 
     // ---- table --------------------------------------------------------------------------------------------------
 

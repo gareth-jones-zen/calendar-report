@@ -338,10 +338,15 @@ public sealed class GraphSource(GraphClient graph, Config config) : ISource
 
     private readonly Dictionary<string, DirectoryContact?> contacts = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>Guards this source's caches (who "me" is, directory contacts, what's been logged): people are read
+    /// four at a time from 0.15.0.</summary>
+    private readonly Lock gate = new();
+
     public DirectoryContact? Contact(Person person)
     {
-        if (contacts.TryGetValue(person.Address, out var known))
-            return known;
+        lock (gate)
+            if (contacts.TryGetValue(person.Address, out var known))
+                return known;
         JsonObject? user = null;
         foreach (var select in new[] { "id,businessPhones,mobilePhone", "id" })
         {
@@ -358,7 +363,8 @@ public sealed class GraphSource(GraphClient graph, Config config) : ISource
             (user["businessPhones"] as JsonArray)?.Select(n => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null)
                 .OfType<string>().ToList() ?? [],
             Text(user, "mobilePhone"));
-        contacts[person.Address] = found;
+        lock (gate)
+            contacts[person.Address] = found;
         return found;
     }
 
@@ -438,8 +444,11 @@ public sealed class GraphSource(GraphClient graph, Config config) : ISource
     private PermissionProblem? Missing(Exception error, IReadOnlyList<string> scopes, PermissionContext context, string what)
     {
         var why = graph.Explain(error, scopes, context, what);
-        if (why is not null && logged.Add($"{context.Feature}|{why.Kind}"))
-            Log?.Invoke($"{context.Feature}: {why.Message}");
+        bool first;
+        lock (gate)
+            first = why is not null && logged.Add($"{context.Feature}|{why.Kind}");
+        if (first)
+            Log?.Invoke($"{context.Feature}: {why!.Message}");
         return why;
     }
 
@@ -527,14 +536,25 @@ public sealed class GraphSource(GraphClient graph, Config config) : ISource
             .OrderBy(s => s.Start).ToList();
     }
 
-    private string? myAddress;
+    private volatile string? myAddress;
 
     public string MyAddress()
     {
-        if (myAddress is null)
-            Resolve("me");
+        KnowMe();
         return myAddress ?? "me";
     }
+
+    /// <summary>Who "me" is, looked up once however many people are read at once.</summary>
+    private void KnowMe()
+    {
+        if (myAddress is not null)
+            return;
+        lock (meGate)
+            if (myAddress is null)
+                Resolve("me");
+    }
+
+    private readonly Lock meGate = new();
 
     private const string NeedsUserRead =
         "Summary rules naming a manager or an organiser's title need lookup_scope = \"User.Read.All\" in the settings.";
@@ -575,8 +595,7 @@ public sealed class GraphSource(GraphClient graph, Config config) : ISource
     /// <summary>Whether an address is the signed-in user's, so their own work plan can be read for it.</summary>
     private bool IsMe(string address)
     {
-        if (myAddress is null)
-            Resolve("me");
+        KnowMe();
         return string.Equals(address, myAddress, StringComparison.OrdinalIgnoreCase);
     }
 

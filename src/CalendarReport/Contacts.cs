@@ -163,6 +163,13 @@ public static class Contacts
         if (settings.Rings.Count == 0 && asked.Count == 0)
             throw new UsageException($"There are no [[contacts.ring]] in {config.Path}: add some (see the README, \"Contacts\"), or name people.");
 
+        // Every ring's people looked up first, each word once, four at a time (0.15.0); then taken in the rings' order,
+        // so the first that can't be found is the one reported, as before.
+        List<(string Member, string? Group)> Words(string word) => config.Groups.TryGetValue(word, out var members)
+            ? members.Select(m => (Member: m, Group: (string?)word)).ToList()
+            : [(word, null)];
+        var distinct = settings.Rings.SelectMany(r => r.People).SelectMany(Words).Select(w => w.Member).Distinct(StringComparer.Ordinal).ToList();
+        var found = Fanout.Read(distinct, source.Resolve);
         var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         var result = new List<(Ring, List<(Person, string?)>)>();
         foreach (var r in settings.Rings)
@@ -170,12 +177,9 @@ public static class Contacts
             var people = new List<(Person, string?)>();
             foreach (var word in r.People)
             {
-                var words = config.Groups.TryGetValue(word, out var members)
-                    ? members.Select(m => (Member: m, Group: (string?)word)).ToList()
-                    : [(word, null)];
-                foreach (var (member, group) in words)
+                foreach (var (member, group) in Words(word))
                 {
-                    var person = source.Resolve(member);
+                    var person = found[distinct.IndexOf(member)];
                     if (!seen.Add(person.Address))
                         continue;
                     people.Add((person, WhyFor(settings, person, member, group)));
@@ -214,18 +218,26 @@ public static class Contacts
         var from = now.Date.AddDays(-settings.LookbackDays);
         var to = settings.LookaheadEnd(now);
         var events = source.Events(me, from, to);
-        var series = new Dictionary<string, Recurrence?>();
-        Recurrence? Series(string id)
-        {
-            if (!series.TryGetValue(id, out var r))
-                series[id] = r = source.Series(me, id);
-            return r;
-        }
+        // Every recurring meeting's pattern Status will ask for, read first, each once, four at a time (0.15.0); in the
+        // order Status asks, so a failure is reported as before.
+        var ids = rings.SelectMany(x => x.People).SelectMany(p => SeriesIds(Meetings(events, p.Person, settings), settings))
+            .Distinct(StringComparer.Ordinal).ToList();
+        var patterns = Fanout.Read(ids, id => source.Series(me, id));
+        Recurrence? Series(string id) => patterns[ids.IndexOf(id)];
 
         var result = rings.Select(x => new RingStatus(x.Ring,
             x.People.Select(p => Status(p.Person, p.Why, x.Ring, events, settings, Series, from, to, now)).ToList())).ToList();
         return new ContactsReport(now, from, to, config.TimeZone.Id, settings.MaxAttendees, settings.RecentOccurrences, result);
     }
+
+    /// <summary>The meetings that count as contact with someone: not all day, not cancelled, small enough, and they're at it.</summary>
+    private static List<Event> Meetings(IReadOnlyList<Event> events, Person person, ContactSettings settings) =>
+        events.Where(e => !e.AllDay && !e.Cancelled && PeopleAt(e) <= settings.MaxAttendees && With(e, person)).ToList();
+
+    /// <summary>The recurring meetings among them checked for a cadence (a 1:1, by default), each once, in order.</summary>
+    private static IEnumerable<string> SeriesIds(List<Event> meetings, ContactSettings settings) =>
+        meetings.Where(e => e.SeriesMasterId is not null && PeopleAt(e) <= settings.CadenceMaxAttendees)
+            .Select(e => e.SeriesMasterId!).Distinct();
 
     /// <summary>Everyone at a meeting, by address: the organiser and the people invited, rooms left out.</summary>
     internal static int PeopleAt(Event e) =>
@@ -248,15 +260,14 @@ public static class Contacts
     private static ContactStatus Status(Person person, string? why, Ring ring, IReadOnlyList<Event> events,
         ContactSettings settings, Func<string, Recurrence?> series, DateTime from, DateTime to, DateTime now)
     {
-        var meetings = events.Where(e => !e.AllDay && !e.Cancelled && PeopleAt(e) <= settings.MaxAttendees && With(e, person)).ToList();
+        var meetings = Meetings(events, person, settings);
         // Contact: you accepted it or organised it. Booked: anything ahead you haven't declined.
         var last = meetings.Where(e => e.Start < now && e.Response is "accepted" or "organizer").MaxBy(e => e.Start);
         var next = meetings.Where(e => e.Start >= now && e.Response != "declined").MinBy(e => e.Start);
         int? daysSince = last is null ? null : (now.Date - last.Start.Date).Days;
 
         var recurring = new List<Cadence>();
-        foreach (var id in meetings.Where(e => e.SeriesMasterId is not null && PeopleAt(e) <= settings.CadenceMaxAttendees)
-                     .Select(e => e.SeriesMasterId!).Distinct())
+        foreach (var id in SeriesIds(meetings, settings))
         {
             // A series with nothing due from today on has ended (its end date passed, or its count reached): it isn't
             // a cadence any more.
