@@ -4,21 +4,12 @@ namespace CalendarReport.Tests;
 
 public sealed class SummaryTests : IDisposable
 {
-    private readonly string dir = Path.Combine(Path.GetTempPath(), "calendar-report-summary-" + Guid.NewGuid().ToString("N"));
+    private readonly string dir = TestTemp.NewFolder("summary");
     private readonly FakeSource source = new();
 
     public SummaryTests() => Directory.CreateDirectory(dir);
 
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(dir, true);
-        }
-        catch (IOException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(dir);
 
     private const string Me = "alex@example.com";
 

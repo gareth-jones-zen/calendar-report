@@ -7,7 +7,7 @@ namespace CalendarReport.Tests;
 /// trade-offs (a 1:1 with the owner that could move; a sprint ceremony that could be gone over).</summary>
 public sealed class SlotsRankingTests : IDisposable
 {
-    private readonly string dir = Path.Combine(Path.GetTempPath(), "calendar-report-ranking-" + Guid.NewGuid().ToString("N"));
+    private readonly string dir = TestTemp.NewFolder("ranking");
     private readonly FakeSource source = new();
     private static readonly DateTime Now = new(2026, 11, 22, 18, 0, 0);   // a Sunday evening
 
@@ -32,16 +32,7 @@ public sealed class SlotsRankingTests : IDisposable
         ];
     }
 
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(dir, true);
-        }
-        catch (IOException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(dir);
 
     private static Event With(string start, string end, string subject, string[] people, string organizer) =>
         new(DateTime.Parse(start), DateTime.Parse(end), false, "busy", subject, null, organizer.Split('@')[0],

@@ -28,22 +28,13 @@ internal sealed class FakeHttp : HttpMessageHandler
 /// default; they only read, so they opt in to retries, as GETs have them.</summary>
 public sealed class RetryTests : IDisposable
 {
-    private readonly string dir = Path.Combine(Path.GetTempPath(), "calendar-report-retry-" + Guid.NewGuid().ToString("N"));
+    private readonly string dir = TestTemp.NewFolder("retry");
     private const string Ann = "ann@example.com";
     private static readonly DateTime From = new(2026, 11, 26, 0, 0, 0);
 
     public RetryTests() => Directory.CreateDirectory(dir);
 
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(dir, true);
-        }
-        catch (IOException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(dir);
 
     private Config Settings()
     {

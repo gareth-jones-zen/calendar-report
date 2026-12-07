@@ -8,7 +8,7 @@ namespace CalendarReport.Tests;
 /// office on Mon 23 Nov.</summary>
 public sealed class RoomListTests : IDisposable
 {
-    private readonly string dir = Path.Combine(Path.GetTempPath(), "calendar-report-roomlist-" + Guid.NewGuid().ToString("N"));
+    private readonly string dir = TestTemp.NewFolder("roomlist");
     private readonly FakeSource source = new();
     private static readonly DateTime Today = new(2026, 11, 22);   // a Sunday
     private static readonly DateTime Now = new(2026, 11, 22, 18, 0, 0);
@@ -39,16 +39,7 @@ public sealed class RoomListTests : IDisposable
         ];
     }
 
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(dir, true);
-        }
-        catch (IOException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(dir);
 
     private string Write(string text)
     {

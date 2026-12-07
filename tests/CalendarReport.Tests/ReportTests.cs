@@ -163,7 +163,7 @@ internal sealed class FakeSource : ISource
 
 public sealed class ReportTests : IDisposable
 {
-    private readonly string dir = Path.Combine(Path.GetTempPath(), "calendar-report-tests-" + Guid.NewGuid().ToString("N"));
+    private readonly string dir = TestTemp.NewFolder("tests");
     private readonly FakeSource source = new();
 
     public ReportTests()
@@ -182,16 +182,7 @@ public sealed class ReportTests : IDisposable
         source.MyPlan.Add(new WorkSegment(DateTime.Parse("2026-11-18T13:00"), DateTime.Parse("2026-11-18T17:00"), "timeOff"));
     }
 
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(dir, true);
-        }
-        catch (IOException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(dir);
 
     private Config Settings(string text = "")
     {

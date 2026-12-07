@@ -3,20 +3,11 @@ namespace CalendarReport.Tests;
 /// <summary>0.15.0: people are read four at a time, and what's printed is what reading them one by one printed.</summary>
 public sealed class FanoutTests : IDisposable
 {
-    private readonly string dir = Path.Combine(Path.GetTempPath(), "calendar-report-fanout-" + Guid.NewGuid().ToString("N"));
+    private readonly string dir = TestTemp.NewFolder("fanout");
 
     public FanoutTests() => Directory.CreateDirectory(dir);
 
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(dir, true);
-        }
-        catch (IOException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(dir);
 
     [Fact]
     public void Results_come_back_in_the_items_order_with_at_most_four_at_once()

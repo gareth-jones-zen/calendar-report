@@ -6,7 +6,7 @@ namespace CalendarReport.Tests;
 /// soft or movable. The owner (me) is alex@example.com; Ann and Cat are essential, Bob optional.</summary>
 public sealed class SlotsTests : IDisposable
 {
-    private readonly string dir = Path.Combine(Path.GetTempPath(), "calendar-report-slots-" + Guid.NewGuid().ToString("N"));
+    private readonly string dir = TestTemp.NewFolder("slots");
     private readonly FakeSource source = new();
     private static readonly DateTime Today = new(2026, 11, 22);   // a Sunday
     private static readonly DateTime Now = new(2026, 11, 22, 18, 0, 0);
@@ -46,16 +46,7 @@ public sealed class SlotsTests : IDisposable
         source.MyPlan.Add(new WorkSegment(DateTime.Parse("2026-11-24T09:00"), DateTime.Parse("2026-11-24T17:00"), "remote"));
     }
 
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(dir, true);
-        }
-        catch (IOException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(dir);
 
     /// <summary>A meeting, organised by <paramref name="organizer"/>, with these people invited (the organiser not among them).</summary>
     private static Event With(string start, string end, string subject, string[] people, string organizer,

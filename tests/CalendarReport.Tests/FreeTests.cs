@@ -6,7 +6,7 @@ namespace CalendarReport.Tests;
 /// Today is Tue 24 Nov 2026; the owner (me) is alex@example.com.</summary>
 public sealed class FreeTests : IDisposable
 {
-    private readonly string dir = Path.Combine(Path.GetTempPath(), "calendar-report-free-" + Guid.NewGuid().ToString("N"));
+    private readonly string dir = TestTemp.NewFolder("free");
     private readonly FakeSource source = new();
     private static readonly DateTime Today = new(2026, 11, 24);
     private static readonly DateTime OneOFive = new(2026, 11, 24, 13, 5, 37);
@@ -58,16 +58,7 @@ public sealed class FreeTests : IDisposable
         ];
     }
 
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(dir, true);
-        }
-        catch (IOException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(dir);
 
     private static Event With(string start, string end, string subject, string[] people, string organizer, string response = "accepted") =>
         new(DateTime.Parse(start), DateTime.Parse(end), false, "busy", subject, null, organizer.Split('@')[0], people.Length, true,

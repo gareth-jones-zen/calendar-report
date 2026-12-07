@@ -7,7 +7,7 @@ namespace CalendarReport.Tests;
 /// smallest that fits; free through free/busy. The owner is in the office on Mon 23 Nov and remote on Tue 24 Nov.</summary>
 public sealed class RoomsTests : IDisposable
 {
-    private readonly string dir = Path.Combine(Path.GetTempPath(), "calendar-report-rooms-" + Guid.NewGuid().ToString("N"));
+    private readonly string dir = TestTemp.NewFolder("rooms");
     private readonly FakeSource source = new();
     private static readonly DateTime Today = new(2026, 11, 22);   // a Sunday
     private static readonly DateTime Now = new(2026, 11, 22, 18, 0, 0);
@@ -38,16 +38,7 @@ public sealed class RoomsTests : IDisposable
             source.Bookings[room] = [];
     }
 
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(dir, true);
-        }
-        catch (IOException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(dir);
 
     private string Write(string text)
     {

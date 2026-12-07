@@ -4,7 +4,7 @@ namespace CalendarReport.Tests;
 
 public sealed class ContactsTests : IDisposable
 {
-    private readonly string dir = Path.Combine(Path.GetTempPath(), "calendar-report-contacts-" + Guid.NewGuid().ToString("N"));
+    private readonly string dir = TestTemp.NewFolder("contacts");
     private readonly FakeSource source = new();
     private static readonly DateTime Now = new(2026, 11, 20, 12, 0, 0);   // a Friday
 
@@ -69,16 +69,7 @@ public sealed class ContactsTests : IDisposable
         ];
     }
 
-    public void Dispose()
-    {
-        try
-        {
-            Directory.Delete(dir, true);
-        }
-        catch (IOException)
-        {
-        }
-    }
+    public void Dispose() => TestTemp.Delete(dir);
 
     private static Recurrence Weekly(string subject, DateTime start, DayOfWeek day, TimeSpan time, int interval = 1) =>
         new(subject, "weekly", interval, [day], 0, 0, "first", DayOfWeek.Monday, start, null, null, time);
